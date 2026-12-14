@@ -1228,7 +1228,7 @@ export class App {
   }
 
   private help() {
-    const k = (a: string, b: string) => `  ${c.accent(a.padEnd(24))}${c.gray(b)}`;
+    const k = (a: string, b: string) => `  ${c.accent(a.padEnd(24))} ${c.gray(b)}`;
     this.info("mycode · keys", [
       c.bold("Repos (tabs) and sessions"),
       k("ctrl+o · F2", "overview: every session of every repo, most urgent first"),
@@ -1249,7 +1249,7 @@ export class App {
       k("↑ / ↓", "history"),
       "",
       c.bold("Agent"),
-      k("shift+tab", "cycle mode (Claude: ask/accept edits/plan · Codex: sandbox)"),
+      k("shift+tab", "cycle mode (Claude: ask/accept edits/auto/plan · Codex: sandbox)"),
       k("esc · ctrl+c", "interrupt"),
       k("ctrl+r", "show/hide thinking"),
       "",
