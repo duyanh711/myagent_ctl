@@ -156,3 +156,4 @@ Tools under `mcp__mycode__*` are pre-approved by default. Remove that entry from
 
 The interactive mode keeps one long-lived `query()` and feeds it user messages through an async queue (streaming input mode). That's what makes interrupt, `setModel` and `setPermissionMode` work mid-session. `-p` mode makes one `query()` call with a string prompt. Sessions are saved by the SDK, so `-c`/`-r` resume them.
 # myagent_ctl
+# myagent_ctl
