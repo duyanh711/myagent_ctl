@@ -66,7 +66,7 @@ Tabs are **repos**. Inside each repo you can run any number of **sessions** (Cla
 | `alt+1…9` · `alt+←/→` · `ctrl+pgup/pgdn` | switch repo tab |
 | `ctrl+p` | command palette |
 | `enter` · `alt+enter` / `ctrl+j` | send (queues if busy) · new line |
-| `shift+tab` | cycle mode (Claude: ask / accept edits / plan · Codex: sandbox) |
+| `shift+tab` | cycle mode (Claude: ask / accept edits / auto / plan · Codex: sandbox) |
 | `esc` · `ctrl+c` | interrupt (ctrl+c twice on an empty prompt quits) |
 | `pgup/pgdn` · mouse wheel · `end` | scroll · follow |
 | `ctrl+b` · `ctrl+r` · `ctrl+g` | sidebar · show thinking · edit prompt in $EDITOR |

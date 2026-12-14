@@ -33,6 +33,7 @@ const COMMIT_CMD = /\bgit\b[^\n;&|]*?\s(commit|push|merge|rebase|cherry-pick|am|
 const MODES: ModeInfo[] = [
   { id: "default", label: "ask before edits", hint: "ask before edits and commands" },
   { id: "acceptEdits", label: "⏵⏵ accept edits", hint: "auto-approve file edits" },
+  { id: "auto", label: "⏵⏵ auto mode", hint: "a classifier approves safe actions and asks you about the rest" },
   { id: "plan", label: "⏸ plan mode", hint: "read-only: plan first, then ask" },
   { id: "bypassPermissions", label: "⚠ bypass permissions", hint: "approve everything (careful)" },
 ];
@@ -41,7 +42,7 @@ export class ClaudeAgent implements Agent {
   readonly kind = "claude" as const;
   readonly displayName = "Claude";
   readonly modes = MODES;
-  readonly cycle = ["default", "acceptEdits", "plan"];
+  readonly cycle = ["default", "acceptEdits", "auto", "plan"];
   mode: string;
   model?: string;
   sessionId?: string;

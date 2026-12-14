@@ -1319,7 +1319,7 @@ export class App {
 
   private renderFooter(t: Tab, W: number): string {
     const mode = t.agent.modes.find((m) => m.id === t.agent.mode);
-    const modeColor = /bypass|danger/.test(t.agent.mode) ? c.red : /plan|read-only/.test(t.agent.mode) ? c.blue : /accept|workspace/.test(t.agent.mode) ? c.magenta : c.gray;
+    const modeColor = /bypass|danger/.test(t.agent.mode) ? c.red : /plan|read-only/.test(t.agent.mode) ? c.blue : /accept|workspace|auto/.test(t.agent.mode) ? c.magenta : c.gray;
     const left = ` ${modeColor(mode ? mode.label : t.agent.mode)} ${c.gray("(shift+tab)")}`;
     const waiting = this.sessions.filter((s) => s.status === "waiting" && s !== t).length;
     let mid = "";

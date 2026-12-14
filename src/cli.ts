@@ -39,7 +39,7 @@ Options
   --codex                start this folder's session with Codex instead of Claude
   --fresh                don't restore saved tabs
   -m, --model <model>    model for the first tab
-      --mode <mode>      default | acceptEdits | plan | bypassPermissions
+      --mode <mode>      default | acceptEdits | auto | plan | bypassPermissions
   -r, --resume <id>      resume a Claude session in this folder
   -y, --yes              bypassPermissions for the first tab
   -h, --help · -v, --version
