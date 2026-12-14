@@ -77,6 +77,8 @@ export class App {
   private parser = new InputParser();
   private overlay: Overlay | null = null;
   private sidebar = true;
+  /** Show the repo's sessions side by side (F3 or /split). */
+  private split = false;
   private frame = 0;
   private scheduled = false;
   private quitArmed = 0;
@@ -224,6 +226,127 @@ export class App {
     this.activeRepo = i;
     this.viewed(this.tab);
     this.schedule();
+  }
+
+  private toggleSplit() {
+    this.split = !this.split;
+    const n = this.repo?.sessions.length ?? 0;
+    if (this.split && n < 2) this.flash("split view on · open another session with ctrl+n to see two side by side");
+    else this.flash(this.split ? "split view on · click a pane to type there · F3 to go back" : "split view off");
+    this.schedule();
+  }
+
+  private focusSession(t: Tab) {
+    const i = this.repo.sessions.indexOf(t);
+    if (i >= 0 && i !== this.repo.active) this.switchSession(i);
+  }
+
+  /** The sessions shown in split view: up to `max` of this repo's, always including the active one. */
+  private splitSessions(max: number): Tab[] {
+    const all = this.repo.sessions;
+    if (all.length <= max) return all;
+    const others = all.filter((s) => s !== this.tab).slice(0, max - 1);
+    return all.filter((s) => s === this.tab || others.includes(s));
+  }
+
+  /** One session's conversation in a w×h box at (x0, row0), with its click targets. */
+  private chatPane(t: Tab, x0: number, row0: number, w: number, h: number, focused: boolean): string[] {
+    let chat: string[] = t.blocks.length ? t.render(w - 2, this.frame) : this.welcome(t, w - 2, h);
+    if (t.busy) {
+      const secs = Math.floor((Date.now() - t.turnStart) / 1000);
+      const color = this.agentColor(t.agent.kind);
+      const info = [`${secs}s`, t.liveTokens ? `↓ ${fmtTokens(t.liveTokens)} tokens` : "", "esc to interrupt"].filter(Boolean).join(" · ");
+      chat = [...chat, "", t.status === "waiting" ? c.yellow("◆ waiting for your answer below") : `${color(STAR[this.frame % STAR.length])} ${color(t.verb + "…")} ${c.gray("(" + info + ")")}`];
+    }
+    const maxScroll = Math.max(0, chat.length - h);
+    if (t.scroll > maxScroll) t.scroll = maxScroll;
+    const end = chat.length - t.scroll;
+    const startIdx = Math.max(0, end - h);
+    const visible = chat.slice(startIdx, end);
+    const pad = h - visible.length;
+    while (visible.length < h) visible.unshift("");
+    if (t.scroll > 0) visible[visible.length - 1] = c.select(c.yellow(` ↓ ${t.scroll} more lines · click or End to follow `));
+    const out: string[] = [];
+    for (let i = 0; i < h; i++) {
+      out.push(fit(" " + visible[i], w));
+      const row = row0 + i;
+      if (!focused) {
+        this.hit(row, x0, x0 + w, () => this.focusSession(t));
+        continue;
+      }
+      const idx = startIdx + i - pad;
+      const block = i >= pad && t.blocks.length ? t.lineBlocks[idx] : undefined;
+      const code = i >= pad && t.blocks.length ? t.lineCodes[idx] : undefined;
+      if (t.scroll > 0 && i === h - 1) this.hit(row, x0, x0 + w, () => (t.scroll = 0));
+      else if (code !== undefined) this.hit(row, x0, x0 + w, () => this.copyCode(code));
+      else if (block && (block.kind === "tool" || block.kind === "shell" || block.kind === "thinking")) this.hit(row, x0, x0 + w, () => this.clickBlock(t, block));
+    }
+    return out;
+  }
+
+  /**
+   * Split view: the repo's sessions in a grid of panes. Each pane has a title row, its conversation,
+   * and its own input box (or the question it is waiting on). Returns h lines of width w and the cursor.
+   */
+  private splitPanes(
+    w: number,
+    h: number,
+    comp: { items: Item[]; token: string },
+    popupFor: (w: number) => string[],
+  ): { lines: string[]; cursor: { row: number; col: number } | null } {
+    const cols = w >= 2 * 44 + 1 ? 2 : 1;
+    const maxRows = Math.max(1, Math.floor(h / 10));
+    const panes = this.splitSessions(Math.min(4, cols * maxRows));
+    const nCols = panes.length === 1 ? 1 : cols;
+    const nRows = Math.ceil(panes.length / nCols);
+    const out: string[] = Array.from({ length: h }, () => "");
+    const ph = Math.floor((h - (nRows - 1)) / nRows);
+    let cursor: { row: number; col: number } | null = null;
+    for (let r = 0; r < nRows; r++) {
+      const row = panes.slice(r * nCols, r * nCols + nCols);
+      const top = r * (ph + 1); // line index of this row's title, inside the chat area
+      const rh = r === nRows - 1 ? h - top : ph; // the last row takes the leftover lines
+      let x = 0;
+      row.forEach((t, ci) => {
+        const pw = ci === row.length - 1 ? w - x : Math.floor((w - (nCols - 1)) / nCols);
+        const focused = t === this.tab;
+        const last = ci === row.length - 1;
+        const sep = last ? "" : c.gray("│");
+
+        // title row
+        const color = this.agentColor(t.agent.kind);
+        const title = ` ${this.statusIcon(t)} ${focused ? c.bold(t.title) : t.title}  ${color(t.agent.displayName)}${t.worktree ? c.cyan(" ⎇") : ""} `;
+        const rule = (n: number) => (focused ? c.accent("━".repeat(n)) : c.gray("─".repeat(n)));
+        const label = rule(2) + title;
+        const lw = Math.min(width(label), pw);
+        out[top] += fit(label, lw) + rule(pw - lw) + (last ? "" : c.gray("┬"));
+        this.hit(1 + top, x, x + pw, () => this.focusSession(t));
+
+        // input box or pending question, completions above it (focused pane only)
+        const box = t.asks.length ? this.renderAsk(t, pw) : { ...this.renderInput(t, pw, !focused), options: [] as { line: number; index: number }[] };
+        const room = Math.max(3, rh - 3); // keep at least two lines of conversation
+        const boxLines = box.lines.length > room ? [...box.lines.slice(0, room - 1), box.lines[box.lines.length - 1]] : box.lines;
+        const pop = focused ? popupFor(pw).slice(0, Math.max(0, rh - 3 - boxLines.length)) : [];
+        const bodyH = Math.max(1, rh - 1 - pop.length - boxLines.length);
+        const body = this.chatPane(t, x, 1 + top + 1, pw, bodyH, focused);
+        [...body, ...pop, ...boxLines].forEach((l, i) => (out[top + 1 + i] += fit(l, pw) + sep));
+
+        const popRow = 1 + top + 1 + bodyH; // screen row of the first completion
+        const boxRow = popRow + pop.length; // screen row of the box's top border
+        pop.forEach((_, i) =>
+          this.hit(popRow + i, x, x + pw, () => {
+            this.compSel = i;
+            this.acceptCompletion(comp);
+          }),
+        );
+        for (let i = 0; i < boxLines.length; i++) if (!focused) this.hit(boxRow + i, x, x + pw, () => this.focusSession(t));
+        for (const o of box.options) if (o.line < boxLines.length - 1) this.hit(boxRow + o.line, x, x + pw, () => this.askChoose(t.asks[0], o.index));
+        if (focused && box.cursor && box.cursor.row < boxLines.length - 1) cursor = { row: boxRow + box.cursor.row, col: x + box.cursor.col };
+        x += pw + 1;
+      });
+      if (r < nRows - 1) out[top + ph] = c.gray("─".repeat(w));
+    }
+    return { lines: out, cursor };
   }
 
   private switchSession(i: number) {
@@ -575,6 +698,7 @@ export class App {
     if (k.name === "tab" && k.shift) return this.cycleMode();
     if (k.name === "f1") return this.help();
     if (k.name === "f2") return this.overview();
+    if (k.name === "f3") return this.toggleSplit();
     if (k.name === "pageup" || k.name === "wheelup" || (k.shift && k.name === "up")) return this.scrollBy(k.name === "pageup" ? this.chatHeight() - 2 : 3);
     if (k.name === "pagedown" || k.name === "wheeldown" || (k.shift && k.name === "down")) return this.scrollBy(-(k.name === "pagedown" ? this.chatHeight() - 2 : 3));
     if (k.name === "end" && !tab.editor.value) return void (tab.scroll = 0);
@@ -808,7 +932,7 @@ export class App {
       ["bg", "run a task in the background in its own worktree"], ["open", "open another repo as a tab (ctrl+t)"],
       ["close", "close this session (ctrl+w)"], ["merge", "merge this worktree session into the main checkout"],
       ["discard", "drop this worktree session and its changes"], ["agent", "switch this session to claude or codex"],
-      ["rename", "rename this session"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
+      ["split", "show this repo's sessions side by side (F3)"], ["rename", "rename this session"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
       ["sessions", "resume an earlier session in this folder"], ["undo", "revert the last turn's file edits"],
       ["changes", "changed files"], ["diff", "diff of this session's work"], ["context", "context window usage"],
       ["copy", "copy last answer · /copy code [n]: its last (or nth) code block"], ["save", "save conversation as Markdown"], ["clear", "new conversation in this session"],
@@ -921,6 +1045,8 @@ export class App {
             this.flash(`discarded ${tab.worktree!.branch}`);
           },
         });
+      case "split":
+        return this.toggleSplit();
       case "rename":
         if (arg) {
           tab.title = arg;
@@ -1090,6 +1216,7 @@ export class App {
       { label: "Open another repo", hint: "ctrl+t", value: () => this.newTabWizard() },
       { label: "Close session", hint: "ctrl+w", value: () => this.closeSession() },
       { label: "Toggle sidebar", hint: "ctrl+b", value: () => (this.sidebar = !this.sidebar) },
+      { label: "Split view: this repo's sessions side by side", hint: "F3", value: () => this.toggleSplit() },
       { label: "Toggle thinking", hint: "ctrl+r", value: () => this.toggleThinking() },
       { label: "Edit prompt in $EDITOR", hint: "ctrl+g", value: () => this.externalEditor() },
       { label: "Mouse scrolling on/off", hint: "off lets you select text without Shift", value: () => this.toggleMouse() },
@@ -1129,6 +1256,7 @@ export class App {
       c.bold("View"),
       k("pgup/pgdn · wheel", "scroll (End jumps to bottom)"),
       k("ctrl+b", "sidebar"),
+      k("F3 · /split", "split view: up to 4 sessions of this repo side by side; click a pane to type there"),
       k("ctrl+l", "redraw"),
       k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; click outside closes a dialog"),
       k("ctrl+c ×2 · ctrl+d", "quit (everything is saved and reopened next time)"),
@@ -1300,9 +1428,9 @@ export class App {
     return { lines: out, cursor, options };
   }
 
-  private renderInput(t: Tab, W: number): { lines: string[]; cursor: { row: number; col: number } } {
+  private renderInput(t: Tab, W: number, dim = false): { lines: string[]; cursor: { row: number; col: number } } {
     const color = this.agentColor(t.agent.kind);
-    const border = t.busy ? c.gray : color;
+    const border = t.busy || dim ? c.gray : color;
     const lay = t.editor.layout(W - 6);
     const offset = Math.max(0, lay.row - 7);
     const shown = lay.lines.slice(offset, offset + 8);
@@ -1348,44 +1476,32 @@ export class App {
     this.hits = [];
     const lines: string[] = [this.renderTabBar(W)];
 
-    const bottom = t.asks.length ? this.renderAsk(t, W) : this.renderInput(t, W);
+    const splitOn = this.split && this.repo.sessions.length > 1;
     const comp = t.asks.length ? { items: [] as Item[], token: "" } : this.completions();
-    const popup: string[] = comp.items.map((it, i) => {
-      const sel = i === this.compSel % comp.items.length;
-      const s = ` ${sel ? c.accent("❯") : " "} ${sel ? c.bold(it.label) : it.label}  ${c.gray(it.hint ?? "")}`;
-      return sel ? c.select(fit(s, W)) : fit(s, W);
-    });
+    const popupFor = (w: number) =>
+      comp.items.map((it, i) => {
+        const sel = i === this.compSel % comp.items.length;
+        const s = ` ${sel ? c.accent("❯") : " "} ${sel ? c.bold(it.label) : it.label}  ${c.gray(it.hint ?? "")}`;
+        return sel ? c.select(fit(s, w)) : fit(s, w);
+      });
+    // In split view every pane has its own input box (and its own questions); nothing is shared at the bottom.
+    const bottom = splitOn
+      ? { lines: [] as string[], cursor: null, options: [] }
+      : t.asks.length
+        ? this.renderAsk(t, W)
+        : { ...this.renderInput(t, W), options: [] };
+    const popup: string[] = splitOn ? [] : popupFor(W);
     const footer = this.renderFooter(t, W);
     const chatH = Math.max(3, H - 1 - bottom.lines.length - 1 - popup.length);
 
     const sideW = this.sidebar && W >= 100 ? 36 : 0;
     const chatW = W - (sideW ? sideW + 1 : 0);
-    let chat: string[] = t.blocks.length ? t.render(chatW - 2, this.frame) : this.welcome(t, chatW - 2, chatH);
-    if (t.busy) {
-      const secs = Math.floor((Date.now() - t.turnStart) / 1000);
-      const color = this.agentColor(t.agent.kind);
-      const info = [`${secs}s`, t.liveTokens ? `↓ ${fmtTokens(t.liveTokens)} tokens` : "", "esc to interrupt"].filter(Boolean).join(" · ");
-      chat = [...chat, "", t.status === "waiting" ? c.yellow("◆ waiting for your answer below") : `${color(STAR[this.frame % STAR.length])} ${color(t.verb + "…")} ${c.gray("(" + info + ")")}`];
-    }
-    const maxScroll = Math.max(0, chat.length - chatH);
-    if (t.scroll > maxScroll) t.scroll = maxScroll;
-    const end = chat.length - t.scroll;
-    const startIdx = Math.max(0, end - chatH);
-    const visible = chat.slice(startIdx, end);
-    const pad = chatH - visible.length;
-    while (visible.length < chatH) visible.unshift("");
-    if (t.scroll > 0) visible[visible.length - 1] = c.select(c.yellow(` ↓ ${t.scroll} more lines · click or End to follow `));
-
+    const panes = splitOn ? this.splitPanes(chatW, chatH, comp, popupFor) : null;
+    const chat = panes ? panes.lines : this.chatPane(t, 0, 1, chatW, chatH, true);
     const side = sideW ? this.renderSidebar(t, sideW, chatH) : { lines: [], acts: [] };
     for (let i = 0; i < chatH; i++) {
-      const left = fit(" " + visible[i], chatW);
+      const left = fit(chat[i] ?? "", chatW);
       lines.push(sideW ? left + c.gray("│") + (side.lines[i] ?? " ".repeat(sideW)) : left);
-      const idx = startIdx + i - pad;
-      const block = i >= pad && t.blocks.length ? t.lineBlocks[idx] : undefined;
-      const code = i >= pad && t.blocks.length ? t.lineCodes[idx] : undefined;
-      if (t.scroll > 0 && i === chatH - 1) this.hit(1 + i, 0, chatW, () => (t.scroll = 0));
-      else if (code !== undefined) this.hit(1 + i, 0, chatW, () => this.copyCode(code));
-      else if (block && (block.kind === "tool" || block.kind === "shell" || block.kind === "thinking")) this.hit(1 + i, 0, chatW, () => this.clickBlock(t, block));
       const act = side.acts[i];
       if (act) this.hit(1 + i, chatW + 1, W, act);
     }
@@ -1396,7 +1512,7 @@ export class App {
       }),
     );
     const bottomRow = 1 + chatH + popup.length;
-    if (t.asks.length) for (const o of (bottom as { options: { line: number; index: number }[] }).options) this.hit(bottomRow + o.line, 0, W, () => this.askChoose(t.asks[0], o.index));
+    for (const o of bottom.options) this.hit(bottomRow + o.line, 0, W, () => this.askChoose(t.asks[0], o.index));
 
     let cursor: { row: number; col: number } | null = null;
     if (this.overlay) {
@@ -1411,6 +1527,7 @@ export class App {
 
     const bottomTop = lines.length + popup.length;
     lines.push(...popup, ...bottom.lines, footer);
+    if (!cursor && panes?.cursor) cursor = panes.cursor;
     if (!cursor && bottom.cursor) cursor = { row: bottomTop + bottom.cursor.row, col: bottom.cursor.col };
     this.screen.draw(lines.slice(0, H), cursor);
   }

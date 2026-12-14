@@ -49,6 +49,7 @@ Tabs are **repos**. Inside each repo you can run any number of **sessions** (Cla
 - **Code blocks** in answers are drawn in a box with a `⧉ click to copy` label: click anywhere on the block to copy its code. `/copy code` copies the last code block of the last answer, `/copy code 2` the second.
 - **Background task** (`/bg write tests for utils`): starts a session in its own worktree without opening it. When it finishes you get a notification and a summary card.
 - **Finish a worktree session**: `/diff` shows everything it changed, `/merge` commits it and merges the branch into the main checkout (aborted cleanly on conflicts), `/discard` deletes it. `ctrl+w` offers the same three choices.
+- **Split view** (`F3` or `/split`): the repo's sessions in panes, two across on a wide terminal and up to four in a grid. Each pane has its own input box (drafts are kept per session) and shows its own permission questions; the highlighted pane is the one you type in. Click another pane (or `ctrl+↑/↓`) to switch. `F3` again goes back to one session.
 - **Overview** (`ctrl+o`): every session of every repo, sorted *needs you → working → done → idle*, with time, cost and the last message; Enter jumps there.
 - **Status everywhere**: session icons `⠧` working, `?` needs your answer, `●` finished while you were away, `✗` error; repo tabs show the counts; the footer tells you when another session needs you; desktop notifications for background sessions.
 - **Open repos** (`ctrl+t`): search your repos (found under ~/Documents, ~/code, ~/projects…, plus recent folders) or type a path.
@@ -60,6 +61,7 @@ Tabs are **repos**. Inside each repo you can run any number of **sessions** (Cla
 | Key | Action |
 |---|---|
 | `ctrl+o` / `F2` | overview of all sessions |
+| `F3` · `/split` | split view: up to 4 sessions of this repo side by side (click a pane to type there) |
 | `ctrl+n` · `ctrl+w` | new session in this repo · close session |
 | `ctrl+↑/↓` · `alt+↑/↓` | previous / next session in this repo |
 | `ctrl+t` | open another repo as a tab |
@@ -90,7 +92,7 @@ The wheel scrolls the chat (and moves the selection in pickers). Mouse capture m
 
 ### Commands
 
-`/new` `/bg <task>` `/open [dir]` `/overview` `/close` `/merge` `/discard` `/diff [file]` `/agent claude|codex` `/rename` `/model` `/mode` `/plan` `/sessions` `/undo` (Claude) `/changes` `/context` `/copy [code [n]]` `/save [file]` `/clear` `/thinking` `/cost` `/login` `/logout` `/account` `/exit`, the shortcuts `/review` `/commit` `/test` `/explain …` `/fix …` (add your own in config), and anything else is passed to Claude Code (e.g. `/compact`, your `.claude/commands`).
+`/new` `/bg <task>` `/open [dir]` `/overview` `/close` `/merge` `/discard` `/diff [file]` `/agent claude|codex` `/split` `/rename` `/model` `/mode` `/plan` `/sessions` `/undo` (Claude) `/changes` `/context` `/copy [code [n]]` `/save [file]` `/clear` `/thinking` `/cost` `/login` `/logout` `/account` `/exit`, the shortcuts `/review` `/commit` `/test` `/explain …` `/fix …` (add your own in config), and anything else is passed to Claude Code (e.g. `/compact`, your `.claude/commands`).
 
 Worktrees live in `~/.mycode/worktrees/<repo>/` on branches named `mycode/<agent>-<id>`.
 
