@@ -1,0 +1,141 @@
+// Streaming Markdown → ANSI renderer. Text arrives in chunks; each finished line
+// is rendered as soon as its newline arrives. Tables are held until they end so
+// their columns can be aligned.
+
+import { c, clip, padEnd, termWidth, visibleWidth } from "./ui.js";
+
+const KEYWORDS =
+  "const|let|var|function|return|if|else|elif|for|while|do|import|from|export|class|extends|new|async|await|def|lambda|" +
+  "try|catch|except|finally|throw|raise|in|of|is|not|and|or|type|interface|implements|public|private|protected|static|" +
+  "readonly|true|false|null|undefined|None|True|False|self|this|switch|case|break|continue|default|yield|with|as|fn|pub|" +
+  "struct|enum|impl|match|mut|use|mod|package|func|go|defer|select|where|SELECT|FROM|WHERE|JOIN|INSERT|UPDATE|DELETE|" +
+  "echo|then|fi|esac|done|local";
+const HASH_COMMENT = new Set(["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "rb", "ruby", "r", "dockerfile", "makefile", "conf", "ini"]);
+
+export function highlight(code: string, lang: string): string {
+  const comment = HASH_COMMENT.has(lang.toLowerCase()) ? "#.*$" : lang === "sql" ? "--.*$" : "\\/\\/.*$";
+  const re = new RegExp(
+    `(${comment})|("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\`(?:[^\`\\\\]|\\\\.)*\`)|(\\b\\d+(?:\\.\\d+)?\\b)|(\\b(?:${KEYWORDS})\\b)`,
+    "g",
+  );
+  return code.replace(re, (m, com, str, num, kw) =>
+    com ? c.gray(c.italic(com)) : str ? c.green(str) : num ? c.yellow(num) : kw ? c.magenta(kw) : m,
+  );
+}
+
+/** Bold, italic, links and `code` inside one line. */
+export function inline(s: string): string {
+  return s
+    .split(/(`[^`]+`)/)
+    .map((part) => {
+      if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) return c.code(part.slice(1, -1));
+      return part
+        .replace(/\*\*([^*]+)\*\*/g, (_, t) => c.bold(t))
+        .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\*)/g, (_, pre, t) => pre + c.italic(t))
+        .replace(/~~([^~]+)~~/g, (_, t) => c.dim(t))
+        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, t, u) => c.underline(c.blue(t)) + c.gray(` ${u}`));
+    })
+    .join("");
+}
+
+export class MarkdownStream {
+  private buf = "";
+  private fence: { lang: string; marker: string } | null = null;
+  private table: string[] = [];
+
+  /** @param emit called once per rendered output line */
+  constructor(private emit: (line: string) => void) {}
+
+  push(text: string) {
+    this.buf += text;
+    let nl: number;
+    while ((nl = this.buf.indexOf("\n")) >= 0) {
+      const raw = this.buf.slice(0, nl);
+      this.buf = this.buf.slice(nl + 1);
+      this.renderLine(raw);
+    }
+  }
+
+  /** Render whatever is left (call at the end of a message). */
+  flush() {
+    if (this.buf) this.renderLine(this.buf);
+    this.buf = "";
+    this.flushTable();
+    if (this.fence) {
+      this.emit(c.gray("╰─"));
+      this.fence = null;
+    }
+  }
+
+  private renderLine(raw: string) {
+    // Code fences
+    const fm = raw.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)/);
+    if (this.fence) {
+      if (fm && fm[1].startsWith(this.fence.marker[0]) && fm[1].length >= this.fence.marker.length && !fm[2]) {
+        this.emit(c.gray("╰─"));
+        this.fence = null;
+      } else {
+        this.emit(c.gray("│ ") + highlight(clip(raw, termWidth() - 6), this.fence.lang));
+      }
+      return;
+    }
+    if (fm) {
+      this.flushTable();
+      this.fence = { lang: fm[2] || "", marker: fm[1] };
+      this.emit(c.gray("╭─ ") + c.gray(c.italic(fm[2] || "code")));
+      return;
+    }
+
+    // Tables: buffer consecutive |-rows
+    if (/^\s*\|.*\|\s*$/.test(raw)) {
+      this.table.push(raw.trim());
+      return;
+    }
+    this.flushTable();
+
+    let m: RegExpMatchArray | null;
+    if ((m = raw.match(/^(#{1,6})\s+(.*)$/))) {
+      const t = inline(m[2]);
+      this.emit(m[1].length === 1 ? c.bold(c.underline(c.accent(t))) : m[1].length === 2 ? c.bold(c.accent(t)) : c.bold(t));
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) {
+      this.emit(c.gray("─".repeat(Math.min(60, termWidth() - 6))));
+    } else if ((m = raw.match(/^(\s*)>\s?(.*)$/))) {
+      this.emit(m[1] + c.gray("▎ ") + c.italic(inline(m[2])));
+    } else if ((m = raw.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/))) {
+      const done = m[2] !== " ";
+      this.emit(m[1] + (done ? c.green("☒ ") + c.dim(inline(m[3])) : c.gray("☐ ") + inline(m[3])));
+    } else if ((m = raw.match(/^(\s*)[-*+]\s+(.*)$/))) {
+      const bullet = m[1].length >= 2 ? "◦" : "•";
+      this.emit(m[1] + c.accent(bullet) + " " + inline(m[2]));
+    } else if ((m = raw.match(/^(\s*)(\d+[.)])\s+(.*)$/))) {
+      this.emit(m[1] + c.accent(m[2]) + " " + inline(m[3]));
+    } else {
+      this.emit(inline(raw));
+    }
+  }
+
+  private flushTable() {
+    if (!this.table.length) return;
+    const rows = this.table.map((r) =>
+      r.replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((cell) => inline(cell.trim())),
+    );
+    this.table = [];
+    const isSep = (r: string[]) => r.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\x1b\[[0-9;]*m/g, "")));
+    const body = rows.filter((r) => !isSep(r));
+    const cols = Math.max(...body.map((r) => r.length));
+    const widths = Array.from({ length: cols }, (_, i) => Math.max(3, ...body.map((r) => visibleWidth(r[i] ?? ""))));
+    // Shrink the widest column if the table would overflow the terminal.
+    const max = termWidth() - 6 - cols * 3;
+    while (widths.reduce((a, b) => a + b, 0) > max && Math.max(...widths) > 8) widths[widths.indexOf(Math.max(...widths))]--;
+
+    const fit = (s: string, w: number) => (visibleWidth(s) > w ? s.replace(/\x1b\[[0-9;]*m/g, "").slice(0, w - 1) + "…" : s);
+    const sep = (l: string, mid: string, r: string) => c.gray(l + widths.map((w) => "─".repeat(w + 2)).join(mid) + r);
+    this.emit(sep("┌", "┬", "┐"));
+    body.forEach((r, i) => {
+      const cells = widths.map((w, j) => " " + padEnd(fit(i === 0 ? c.bold(r[j] ?? "") : r[j] ?? "", w), w) + " ");
+      this.emit(c.gray("│") + cells.join(c.gray("│")) + c.gray("│"));
+      if (i === 0 && body.length > 1) this.emit(sep("├", "┼", "┤"));
+    });
+    this.emit(sep("└", "┴", "┘"));
+  }
+}
