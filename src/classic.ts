@@ -17,7 +17,8 @@ import {
 import { loadConfig, type Config } from "./config.js";
 import { customTools } from "./tools.js";
 import { Checkpoints } from "./checkpoints.js";
-import { MarkdownStream } from "./markdown.js";
+import { MarkdownStream, codeBlocksOf } from "./markdown.js";
+import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth } from "./auth.js";
 import {
   c, out, line, box, bar, describeTool, describeResult, renderDiff, renderTodos,
   truncate, stripAnsi, toolDot, fmtTokens, fmtSecs, padEnd, Spinner,
@@ -567,12 +568,14 @@ const BUILTIN: [string, string][] = [
   ["undo", "revert the file edits of the last turn"],
   ["changes [file]", "files changed this session (or one file's diff)"],
   ["context", "how full the context window is"],
-  ["copy", "copy Claude's last answer to the clipboard"],
+  ["copy", "copy Claude's last answer (/copy code [n]: a code block) to the clipboard"],
   ["save [file]", "save this conversation as Markdown"],
   ["thinking", "toggle showing Claude's thinking"],
   ["clear", "start a fresh conversation"],
   ["cost", "spend so far this session"],
   ["session", "session ID (resume later with -r)"],
+  ["login", "sign in / switch Claude account"],
+  ["account", "which account is in use"],
   ["exit", "quit"],
 ];
 const ourCommands = () => [
@@ -637,6 +640,34 @@ async function handleCommand(input: string): Promise<string | undefined> {
     case "session":
       line(c.gray(`  ${sessionId ?? "(starts with your first message)"}`));
       return;
+    case "account": {
+      for (const l of claudeStatus()) line(c.gray(`  ${l}`));
+      const env = envOverride();
+      if (env) line(c.yellow(`  ⚠ ${env} is set: Claude uses it instead of the /login account`));
+      return;
+    }
+    case "login": {
+      if (!hasClaudeCli()) return void line(c.red("  the claude CLI is not on PATH (it does the sign-in): npm i -g @anthropic-ai/claude-code"));
+      const env = envOverride();
+      if (env) line(c.yellow(`  ⚠ ${env} is set and overrides this login`));
+      const acts = authActions(false);
+      const { i } = await choose(acts);
+      const a = acts[i];
+      if (!a) return;
+      const raw = process.stdin.isTTY && process.stdin.isRaw;
+      if (raw) process.stdin.setRawMode(false);
+      const ok = runAuth(a);
+      if (raw) process.stdin.setRawMode(true);
+      if (!ok) return void line(c.red(`  ${a.cmd} ${a.args.join(" ")} did not finish`));
+      if (session.busy) line(c.yellow("  Claude is busy: the new account applies after /clear"));
+      else {
+        session.close();
+        session = new Session(); // reconnect with the new credentials, same conversation
+      }
+      const who = claudeStatus().find((l) => /^Email:/i.test(l));
+      line(c.green(`  ✓ ${a.label}${who ? " · " + who : ""}`));
+      return;
+    }
     case "thinking":
       showThinking = !showThinking;
       line(c.gray(`  thinking display ${showThinking ? "on" : "off"}`));
@@ -735,6 +766,16 @@ async function handleCommand(input: string): Promise<string | undefined> {
     case "copy": {
       if (!transcript.lastAnswer) {
         line(c.gray("  nothing to copy yet"));
+        return;
+      }
+      if (arg === "code" || /^code\s+\d+$/.test(arg)) {
+        const blocks = codeBlocksOf(transcript.lastAnswer);
+        const n = arg === "code" ? blocks.length : Number(arg.split(/\s+/)[1]);
+        if (!blocks[n - 1]) {
+          line(c.gray(`  the last answer has ${blocks.length} code block(s)`));
+          return;
+        }
+        line(c.green(`  ⧉ copied code block ${n}`) + c.gray(` via ${copyToClipboard(blocks[n - 1])}`));
         return;
       }
       const via = copyToClipboard(transcript.lastAnswer);

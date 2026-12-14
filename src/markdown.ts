@@ -38,13 +38,31 @@ export function inline(s: string): string {
     .join("");
 }
 
+export interface MarkdownOptions {
+  /** Label at the right of each code block's top border, e.g. "click to copy". */
+  copyHint?: string;
+}
+
+/** The raw text of every fenced code block in `text`, in order. */
+export function codeBlocksOf(text: string): string[] {
+  const s = new MarkdownStream(() => {});
+  s.push(text);
+  s.flush();
+  return s.codeBlocks;
+}
+
 export class MarkdownStream {
   private buf = "";
-  private fence: { lang: string; marker: string } | null = null;
+  private fence: { lang: string; marker: string; idx: number; width: number } | null = null;
   private table: string[] = [];
+  /** Raw text of each fenced code block, in order; `emit` gets the index for the lines of a block. */
+  readonly codeBlocks: string[] = [];
 
-  /** @param emit called once per rendered output line */
-  constructor(private emit: (line: string) => void) {}
+  /** @param emit called once per rendered output line; `code` is the index into codeBlocks for code-block lines */
+  constructor(
+    private emit: (line: string, code?: number) => void,
+    private opts: MarkdownOptions = {},
+  ) {}
 
   push(text: string) {
     this.buf += text;
@@ -61,28 +79,44 @@ export class MarkdownStream {
     if (this.buf) this.renderLine(this.buf);
     this.buf = "";
     this.flushTable();
-    if (this.fence) {
-      this.emit(c.gray("╰─"));
-      this.fence = null;
-    }
+    if (this.fence) this.closeFence();
+  }
+
+  private openFence(lang: string, marker: string) {
+    const width = Math.max(24, termWidth() - 4);
+    this.fence = { lang, marker, idx: this.codeBlocks.length, width };
+    this.codeBlocks.push("");
+    const left = `╭─ ${lang || "code"} `;
+    const hint = this.opts.copyHint ? ` ⧉ ${this.opts.copyHint} ` : "";
+    const fill = Math.max(1, width - visibleWidth(left) - visibleWidth(hint) - 2);
+    this.emit(c.gray(left + "─".repeat(fill)) + (hint ? c.accent(hint) : "") + c.gray("─╮"), this.fence.idx);
+  }
+
+  private codeLine(raw: string) {
+    const f = this.fence!;
+    this.codeBlocks[f.idx] += (this.codeBlocks[f.idx] ? "\n" : "") + raw;
+    const inner = f.width - 4;
+    const text = clip(raw.replace(/\t/g, "    "), inner);
+    this.emit(c.gray("│ ") + padEnd(highlight(text, f.lang), inner) + c.gray(" │"), f.idx);
+  }
+
+  private closeFence() {
+    const f = this.fence!;
+    this.emit(c.gray("╰" + "─".repeat(f.width - 2) + "╯"), f.idx);
+    this.fence = null;
   }
 
   private renderLine(raw: string) {
     // Code fences
     const fm = raw.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)/);
     if (this.fence) {
-      if (fm && fm[1].startsWith(this.fence.marker[0]) && fm[1].length >= this.fence.marker.length && !fm[2]) {
-        this.emit(c.gray("╰─"));
-        this.fence = null;
-      } else {
-        this.emit(c.gray("│ ") + highlight(clip(raw, termWidth() - 6), this.fence.lang));
-      }
+      if (fm && fm[1].startsWith(this.fence.marker[0]) && fm[1].length >= this.fence.marker.length && !fm[2]) this.closeFence();
+      else this.codeLine(raw);
       return;
     }
     if (fm) {
       this.flushTable();
-      this.fence = { lang: fm[2] || "", marker: fm[1] };
-      this.emit(c.gray("╭─ ") + c.gray(c.italic(fm[2] || "code")));
+      this.openFence(fm[2] || "", fm[1]);
       return;
     }
 

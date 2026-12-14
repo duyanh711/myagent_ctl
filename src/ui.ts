@@ -1,6 +1,7 @@
 // Terminal rendering helpers: colors, boxes, tool-call summaries, diffs, a spinner.
 
 const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
+const trueColor = /truecolor|24bit/i.test(process.env.COLORTERM ?? "");
 const wrap = (open: string, close: string) => (s: string) =>
   useColor ? `\x1b[${open}m${s}\x1b[${close}m` : s;
 
@@ -26,8 +27,9 @@ export const c = {
   /** Subtle background for user messages and selections. */
   panel: wrap("48;5;236", "49"),
   select: wrap("48;5;238", "49"),
-  addBg: wrap("48;5;22", "49"),
-  delBg: wrap("48;5;52", "49"),
+  /** Faint diff backgrounds, so the code on them stays readable. */
+  addBg: wrap(trueColor ? "48;2;24;44;30" : "48;5;234", "49"),
+  delBg: wrap(trueColor ? "48;2;48;24;26" : "48;5;234", "49"),
 };
 
 export const out = (s = "") => process.stdout.write(s);
@@ -186,8 +188,8 @@ export function renderDiff(oldS: string, newS: string, maxLines = 16): string[] 
   const w = termWidth() - 10;
   const rows: string[] = [];
   if (p > 0) rows.push(c.gray("  " + clip(a[p - 1], w)));
-  for (const l of del) rows.push(c.delBg(c.red("- " + clip(l, w))));
-  for (const l of add) rows.push(c.addBg(c.green("+ " + clip(l, w))));
+  for (const l of del) rows.push(c.delBg(c.red("- ") + clip(l, w)));
+  for (const l of add) rows.push(c.addBg(c.green("+ ") + clip(l, w)));
   if (s > 0) rows.push(c.gray("  " + clip(a[a.length - s], w)));
   if (rows.length > maxLines) {
     const hidden = rows.length - maxLines;

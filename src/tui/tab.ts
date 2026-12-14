@@ -20,7 +20,7 @@ type Block =
   | { kind: "shell"; cmd: string; output: string; code: number | null }
   | { kind: "lines"; lines: string[] };
 
-type Cached = Block & { _w?: number; _v?: number; _lines?: string[]; v?: number };
+type Cached = Block & { _w?: number; _v?: number; _lines?: string[]; _codes?: (string | undefined)[]; v?: number };
 
 export type TabStatus = "idle" | "busy" | "waiting" | "unread" | "error";
 
@@ -334,33 +334,45 @@ export class Tab implements AgentHost {
 
   /** The block each line of the last render() came from (for mouse clicks). */
   lineBlocks: any[] = [];
+  /** The code block text each line of the last render() belongs to, if any (click to copy). */
+  lineCodes: (string | undefined)[] = [];
 
   render(w: number, frame: number): string[] {
     setRenderCwd(this.cwd);
     const out: string[] = [];
     const map: any[] = [];
+    const codes: (string | undefined)[] = [];
     for (const b of this.blocks) {
       const animated = (b.kind === "tool" && !b.end) || (b.kind === "thinking" && !b.done);
-      if (!animated && b._w === w && b._v === (b.v ?? 0) && b._lines) {
-        out.push(...b._lines);
-        for (let i = 0; i < b._lines.length; i++) map.push(b);
-        continue;
+      if (animated || b._w !== w || b._v !== (b.v ?? 0) || !b._lines) {
+        b._codes = undefined;
+        b._lines = this.renderBlock(b, w, frame);
+        b._w = w;
+        b._v = b.v ?? 0;
       }
-      const lines = this.renderBlock(b, w, frame);
-      b._w = w;
-      b._v = b.v ?? 0;
-      b._lines = lines;
-      out.push(...lines);
-      for (let i = 0; i < lines.length; i++) map.push(b);
+      out.push(...b._lines);
+      for (let i = 0; i < b._lines.length; i++) {
+        map.push(b);
+        codes.push(b._codes?.[i]);
+      }
     }
     this.lineBlocks = map;
+    this.lineCodes = codes;
     return out;
   }
 
-  private md(text: string, w: number, first: string, rest = "  "): string[] {
+  /** @param codes if given, filled with the code block text behind each returned line */
+  private md(text: string, w: number, first: string, rest = "  ", codes?: (string | undefined)[]): string[] {
     setRenderWidth(w - 2);
     const lines: string[] = [];
-    const s = new MarkdownStream((l) => lines.push(l));
+    const idx: (number | undefined)[] = [];
+    const s = new MarkdownStream(
+      (l, code) => {
+        lines.push(l);
+        idx.push(code);
+      },
+      { copyHint: codes ? "click to copy" : undefined },
+    );
     s.push(text);
     s.flush();
     const out: string[] = [];
@@ -368,7 +380,10 @@ export class Tab implements AgentHost {
       // hanging indent for list items and quotes
       const lead = l.replace(/\x1b\[[0-9;]*m/g, "").match(/^(\s*(?:[•◦☐☒▎]|\d+[.)])\s)/);
       const wrapped = wrap(l, w - 2, lead ? " ".repeat(width(lead[1])) : "");
-      wrapped.forEach((x, j) => out.push((i === 0 && j === 0 ? first : rest) + x));
+      wrapped.forEach((x, j) => {
+        out.push((i === 0 && j === 0 ? first : rest) + x);
+        codes?.push(idx[i] === undefined ? undefined : s.codeBlocks[idx[i]!]);
+      });
     });
     return out;
   }
@@ -384,8 +399,12 @@ export class Tab implements AgentHost {
         if (lines.length > 30) rows.push(c.panel(fit(c.gray(`   … ${lines.length - 30} more lines`), w)));
         return rows;
       }
-      case "assistant":
-        return ["", ...this.md(b.text, w, c.accent("⏺ "))];
+      case "assistant": {
+        const codes: (string | undefined)[] = [undefined];
+        const lines = ["", ...this.md(b.text, w, c.accent("⏺ "), "  ", codes)];
+        b._codes = codes;
+        return lines;
+      }
       case "thinking": {
         if (b.done && !b.text.trim()) return [];
         const secs = fmtSecs((b.end ?? Date.now()) - b.start);

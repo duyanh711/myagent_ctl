@@ -10,8 +10,10 @@ import type { Config } from "../config.js";
 import type { AgentKind } from "../agents/types.js";
 import { ClaudeAgent } from "../agents/claude.js";
 import { CodexAgent } from "../agents/codex.js";
+import { codeBlocksOf } from "../markdown.js";
 import { c, bar, fmtSecs, fmtTokens, stripAnsi, renderTodos, describeTool, renderDiff, setRenderWidth } from "../ui.js";
 import { copyToClipboard, loadHistory, makeCompleter, notify, saveHistory } from "../extras.js";
+import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth, type AuthAction } from "../auth.js";
 import { Editor } from "./editor.js";
 import { InputParser, Screen, type Key } from "./term.js";
 import { Tab } from "./tab.js";
@@ -404,7 +406,7 @@ export class App {
     this.picker({ title, items, onPick: (it) => it && done(it.value) });
   }
 
-  /** ctrl+n: another session in the current repo, in its own worktree by default. */
+  /** ctrl+n: another session in the current repo, in the repo folder by default (or its own worktree). */
   private newSessionWizard(background?: string) {
     const root = this.repo.root;
     this.chooseAgent(`New session in ${this.repo.title}`, (kind) => {
@@ -412,8 +414,8 @@ export class App {
       this.picker({
         title: "Where should it work?",
         items: [
-          { label: "Its own git worktree (recommended)", hint: "new branch · no clashes with other sessions · /merge when done", value: true },
-          { label: "Share the repo folder", hint: "fine for questions and reviews; edits can clash", value: false },
+          { label: "The repo folder (default)", hint: "approved edits go straight into the repo · nothing is committed", value: false },
+          { label: "Its own git worktree", hint: "new branch · no clashes with other sessions · /merge when done", value: true },
         ],
         onPick: (it) => it && this.startSession(root, kind, it.value, background),
       });
@@ -645,6 +647,11 @@ export class App {
     }
   }
 
+  private copyCode(code: string) {
+    const n = code ? code.split("\n").length : 0;
+    this.flash(`⧉ copied code block (${n} line${n === 1 ? "" : "s"}) via ${copyToClipboard(code)}`);
+  }
+
   /** Click on a line of the conversation. */
   private clickBlock(t: Tab, b: any) {
     if (!b) return;
@@ -728,6 +735,63 @@ export class App {
     } catch {}
   }
 
+  // ─── Accounts ─────────────────────────────────────────────────────────────
+
+  private loginMenu() {
+    if (!hasClaudeCli()) return this.flash("the claude CLI is not on PATH (it does the sign-in): npm i -g @anthropic-ai/claude-code");
+    const env = envOverride();
+    this.picker({
+      title: "Sign in" + (env ? c.yellow(`  ⚠ ${env} is set and overrides this login`) : ""),
+      items: [
+        ...authActions(this.codexAvailable).map((a) => ({ label: a.label, hint: a.hint, value: () => this.runAuthAction(a) })),
+        { label: "Show current account", hint: "claude auth status", value: () => this.info("Account", this.accountLines()) },
+      ],
+      onPick: (it) => it?.value?.(),
+    });
+  }
+
+  private accountLines(): string[] {
+    const env = envOverride();
+    return [
+      ...claudeStatus(),
+      ...(env ? ["", c.yellow(`⚠ ${env} is set in the environment: Claude uses it instead of the /login account.`), c.gray(`  unset ${env} before starting mycode to use the account above.`)] : []),
+    ];
+  }
+
+  /** Hand the terminal to `claude auth …` / `codex login`, then come back and reconnect. */
+  private runAuthAction(a: AuthAction) {
+    this.screen.leave();
+    process.stdin.setRawMode(false);
+    const ok = runAuth(a);
+    process.stdin.setRawMode(true);
+    this.screen.enter();
+    this.screen.setMouse(this.mouse);
+    this.screen.invalidate();
+    if (!ok) return this.flash(`${a.cmd} ${a.args.join(" ")} did not finish`);
+    if (!a.claude) return this.flash(`${a.label} · done (new Codex turns use it)`);
+    const skipped = this.reconnectClaude();
+    const status = claudeStatus();
+    const who = status.find((l) => /^Email:/i.test(l)) ?? status.find((l) => /^Organization:/i.test(l));
+    this.flash(`${a.label} · done${who ? " · " + who : ""}${skipped ? ` · ${skipped} busy session(s) keep the old account until /clear` : ""}`);
+    this.schedule();
+  }
+
+  /** Restart idle Claude sessions so they pick up the new credentials; the conversation resumes. */
+  private reconnectClaude(): number {
+    let skipped = 0;
+    for (const t of this.sessions) {
+      if (t.agent.kind !== "claude") continue;
+      if (t.busy) {
+        skipped++;
+        continue;
+      }
+      const { sessionId, model, mode } = t.agent;
+      t.agent.close();
+      t.agent = new ClaudeAgent(t, this.config, { resume: sessionId, model, mode });
+    }
+    return skipped;
+  }
+
   private toggleMouse() {
     this.mouse = !this.mouse;
     this.screen.setMouse(this.mouse);
@@ -745,8 +809,9 @@ export class App {
       ["rename", "rename this session"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
       ["sessions", "resume an earlier session in this folder"], ["undo", "revert the last turn's file edits"],
       ["changes", "changed files"], ["diff", "diff of this session's work"], ["context", "context window usage"],
-      ["copy", "copy last answer"], ["save", "save conversation as Markdown"], ["clear", "new conversation in this session"],
-      ["thinking", "show/hide thinking (ctrl+r)"], ["cost", "spend so far"], ["exit", "quit"],
+      ["copy", "copy last answer · /copy code [n]: its last (or nth) code block"], ["save", "save conversation as Markdown"], ["clear", "new conversation in this session"],
+      ["thinking", "show/hide thinking (ctrl+r)"], ["cost", "spend so far"],
+      ["login", "sign in / switch account (Claude, Codex)"], ["logout", "sign out of Claude"], ["account", "which account is in use"], ["exit", "quit"],
     ];
     const items: Item[] = own.map(([n, h]) => ({ label: "/" + n, hint: h, value: "/" + n }));
     for (const [n, p] of Object.entries(this.config.shortcuts)) items.push({ label: "/" + n, hint: "shortcut · " + p.replace("$ARGS", "…").slice(0, 50), value: "/" + n });
@@ -964,6 +1029,13 @@ export class App {
         }
       case "copy":
         if (!tab.lastAnswer) return this.flash("nothing to copy yet");
+        if (arg === "code" || /^code\s+\d+$/.test(arg)) {
+          const blocks = codeBlocksOf(tab.lastAnswer);
+          if (!blocks.length) return this.flash("the last answer has no code block");
+          const n = arg === "code" ? blocks.length : Number(arg.split(/\s+/)[1]);
+          if (n < 1 || n > blocks.length) return this.flash(`the last answer has ${blocks.length} code block(s)`);
+          return this.copyCode(blocks[n - 1]);
+        }
         return this.flash(`copied ${tab.lastAnswer.length} chars via ${copyToClipboard(tab.lastAnswer)}`);
       case "save": {
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
@@ -973,6 +1045,18 @@ export class App {
       }
       case "thinking":
         return this.toggleThinking();
+      case "login":
+        return this.loginMenu();
+      case "logout": {
+        const out = authActions(false).find((a) => a.args[1] === "logout")!;
+        return this.picker({
+          title: "Log out of Claude?",
+          items: [{ label: c.red("Yes, log out"), hint: "claude auth logout", value: true }, { label: "No", value: false }],
+          onPick: (it) => it?.value && this.runAuthAction(out),
+        });
+      }
+      case "account":
+        return this.info("Account", this.accountLines());
       case "cost":
         return this.flash(`this session $${tab.totalCost.toFixed(4)} · all $${this.sessions.reduce((a, t) => a + t.totalCost, 0).toFixed(4)}`);
       default: {
@@ -1020,7 +1104,7 @@ export class App {
       c.bold("Repos (tabs) and sessions"),
       k("ctrl+o · F2", "overview: every session of every repo, most urgent first"),
       k("ctrl+t", "open a repo as a tab"),
-      k("ctrl+n", "new session in this repo (own worktree by default)"),
+      k("ctrl+n", "new session in this repo (repo folder by default, or its own worktree)"),
       k("/bg <task>", "start a session in the background, in its own worktree"),
       k("ctrl+↑/↓ · alt+↑/↓", "previous / next session in this repo"),
       k("alt+1…9 · alt+←/→", "switch repo tab (also ctrl+pgup/pgdn)"),
@@ -1044,7 +1128,7 @@ export class App {
       k("pgup/pgdn · wheel", "scroll (End jumps to bottom)"),
       k("ctrl+b", "sidebar"),
       k("ctrl+l", "redraw"),
-      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), dialog options, footer; wheel scrolls; click outside closes a dialog"),
+      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; click outside closes a dialog"),
       k("ctrl+c ×2 · ctrl+d", "quit (everything is saved and reopened next time)"),
       "",
       c.bold("Commands"),
@@ -1296,7 +1380,9 @@ export class App {
       lines.push(sideW ? left + c.gray("│") + (side.lines[i] ?? " ".repeat(sideW)) : left);
       const idx = startIdx + i - pad;
       const block = i >= pad && t.blocks.length ? t.lineBlocks[idx] : undefined;
+      const code = i >= pad && t.blocks.length ? t.lineCodes[idx] : undefined;
       if (t.scroll > 0 && i === chatH - 1) this.hit(1 + i, 0, chatW, () => (t.scroll = 0));
+      else if (code !== undefined) this.hit(1 + i, 0, chatW, () => this.copyCode(code));
       else if (block && (block.kind === "tool" || block.kind === "shell" || block.kind === "thinking")) this.hit(1 + i, 0, chatW, () => this.clickBlock(t, block));
       const act = side.acts[i];
       if (act) this.hit(1 + i, chatW + 1, W, act);

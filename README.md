@@ -8,8 +8,9 @@ A custom terminal coding agent built on the [Claude Agent SDK](https://platform.
 npm install
 npm run build
 npm link                       # puts `mycode` on your PATH
-export ANTHROPIC_API_KEY=sk-ant-...
 ```
+
+Then sign in from inside mycode with `/login` (Claude subscription, Anthropic Console or SSO; Codex too if installed). It runs the `claude` CLI's own sign-in, which opens the browser; mycode stores no credentials. `/account` shows who is signed in. An `ANTHROPIC_API_KEY` in the environment still works and takes precedence over `/login`.
 
 Requires Node 18.14+. During development, `npm run dev -- [args]` runs the TypeScript directly.
 
@@ -43,7 +44,9 @@ Tabs are **repos**. Inside each repo you can run any number of **sessions** (Cla
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-- **New session** (`ctrl+n`): pick Claude or Codex; in a git repo it gets **its own git worktree** on a new branch by default, so sessions never overwrite each other's files. (Choose "share the repo folder" for questions and reviews.)
+- **New session** (`ctrl+n`): pick Claude or Codex; by default it works **in the repo folder**, so the edits you approve land straight in your checkout. Choose "its own git worktree" to give it a separate branch that can't clash with other sessions.
+- **Commits only when you ask**: Claude edits the working tree and never runs `git commit`/`push`/`merge`/`rebase` unless your latest message asks it to commit or push (e.g. `/commit`, "commit đi"); anything else is refused. In the default mode every edit asks for your approval first.
+- **Code blocks** in answers are drawn in a box with a `⧉ click to copy` label: click anywhere on the block to copy its code. `/copy code` copies the last code block of the last answer, `/copy code 2` the second.
 - **Background task** (`/bg write tests for utils`): starts a session in its own worktree without opening it. When it finishes you get a notification and a summary card.
 - **Finish a worktree session**: `/diff` shows everything it changed, `/merge` commits it and merges the branch into the main checkout (aborted cleanly on conflicts), `/discard` deletes it. `ctrl+w` offers the same three choices.
 - **Overview** (`ctrl+o`): every session of every repo, sorted *needs you → working → done → idle*, with time, cost and the last message; Enter jumps there.
@@ -78,6 +81,7 @@ Tabs are **repos**. Inside each repo you can run any number of **sessions** (Cla
 | a session in the sidebar · `+ new` · `overview` | switch session · new session · overview |
 | a file under CHANGES | its whole diff (vs HEAD, or vs where the worktree started) |
 | a tool line in the chat (`⏺ Edit(…)`, `⏺ Bash(…)`, …) | that edit's full diff, or the command's full output |
+| a code block in an answer | copy its code to the clipboard |
 | a `$ command` block · `✻ Thinking` | full shell output · show/hide thinking |
 | an option in a dialog or picker | choose it (click outside a dialog closes it) |
 | the mode in the footer · `ctrl+o overview` · `ctrl+p commands` · `? help` | cycle mode · open them |
@@ -86,7 +90,7 @@ The wheel scrolls the chat (and moves the selection in pickers). Mouse capture m
 
 ### Commands
 
-`/new` `/bg <task>` `/open [dir]` `/overview` `/close` `/merge` `/discard` `/diff [file]` `/agent claude|codex` `/rename` `/model` `/mode` `/plan` `/sessions` `/undo` (Claude) `/changes` `/context` `/copy` `/save [file]` `/clear` `/thinking` `/cost` `/exit`, the shortcuts `/review` `/commit` `/test` `/explain …` `/fix …` (add your own in config), and anything else is passed to Claude Code (e.g. `/compact`, your `.claude/commands`).
+`/new` `/bg <task>` `/open [dir]` `/overview` `/close` `/merge` `/discard` `/diff [file]` `/agent claude|codex` `/rename` `/model` `/mode` `/plan` `/sessions` `/undo` (Claude) `/changes` `/context` `/copy [code [n]]` `/save [file]` `/clear` `/thinking` `/cost` `/login` `/logout` `/account` `/exit`, the shortcuts `/review` `/commit` `/test` `/explain …` `/fix …` (add your own in config), and anything else is passed to Claude Code (e.g. `/compact`, your `.claude/commands`).
 
 Worktrees live in `~/.mycode/worktrees/<repo>/` on branches named `mycode/<agent>-<id>`.
 

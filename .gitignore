@@ -1,0 +1,4 @@
+node_modules
+dist
+.mycode-notes.md
+mycode-*.md

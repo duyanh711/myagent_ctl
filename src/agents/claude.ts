@@ -22,6 +22,14 @@ process.on("warning", (w: Error & { code?: string }) => {
   if (w.code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") console.error(`${w.name}: ${w.message}`);
 });
 
+/** Rule appended to every system prompt: edits go to the working tree, commits only on request. */
+const COMMIT_RULE =
+  "Edit files in place in the working tree. Never run `git commit` or `git push` (or anything that creates commits, " +
+  "such as `git merge` or `git rebase`) unless the user's latest message explicitly asks you to commit or push.";
+
+/** Shell commands that create commits or push them. */
+const COMMIT_CMD = /\bgit\b[^\n;&|]*?\s(commit|push|merge|rebase|cherry-pick|am|revert)\b/;
+
 const MODES: ModeInfo[] = [
   { id: "default", label: "ask before edits", hint: "ask before edits and commands" },
   { id: "acceptEdits", label: "⏵⏵ accept edits", hint: "auto-approve file edits" },
@@ -51,6 +59,8 @@ export class ClaudeAgent implements Agent {
   private lastCost = 0;
   private sdkCommands: string[] = [];
   private checkpoints: Checkpoints;
+  /** Whether the user's latest message asked to commit or push. */
+  private commitAsked = false;
 
   constructor(
     private host: AgentHost,
@@ -98,18 +108,43 @@ export class ClaudeAgent implements Agent {
       model: this.model,
       permissionMode: this.mode as PermissionMode,
       allowDangerouslySkipPermissions: true,
-      systemPrompt: c.systemPrompt ? c.systemPrompt : { type: "preset", preset: "claude_code", append: c.appendSystemPrompt },
+      systemPrompt: c.systemPrompt
+        ? `${c.systemPrompt}\n\n${COMMIT_RULE}`
+        : { type: "preset", preset: "claude_code", append: [c.appendSystemPrompt, COMMIT_RULE].filter(Boolean).join("\n\n") },
       settingSources: c.loadProjectSettings ? ["user", "project", "local"] : [],
       allowedTools: c.allowedTools,
       disallowedTools: c.disallowedTools,
       mcpServers: { mycode: customTools(this.host.cwd) },
       canUseTool: (name, input, o) => this.canUseTool(name, input, o),
-      hooks: this.checkpoints.hooks(),
+      hooks: this.hooks(),
       includePartialMessages: true,
       maxTurns: c.maxTurns,
       maxBudgetUsd: c.maxBudgetUsd,
       resume: this.sessionId,
     };
+  }
+
+  /** Checkpoint hooks, plus a guard that refuses commits the user did not ask for. */
+  private hooks(): Options["hooks"] {
+    const h = this.checkpoints.hooks();
+    const guard = {
+      matcher: "Bash",
+      hooks: [
+        async (input: any) => {
+          const cmd = String(input?.tool_input?.command ?? "");
+          if (this.commitAsked || !COMMIT_CMD.test(cmd)) return {};
+          return {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse" as const,
+              permissionDecision: "deny" as const,
+              permissionDecisionReason:
+                "The user has not asked to commit. Leave the changes uncommitted in the working tree; the user commits when they say so.",
+            },
+          };
+        },
+      ],
+    };
+    return { ...h, PreToolUse: [guard, ...(h.PreToolUse ?? [])] };
   }
 
   private start() {
@@ -135,6 +170,9 @@ export class ClaudeAgent implements Agent {
   }
 
   send(text: string) {
+    // Only the user's own words count, not attached files or shell output (e.g. `git log`).
+    const own = text.replace(/<(shell|file|directory)\b[^>]*>[\s\S]*?<\/\1>/g, "").replace(/\(Note: [\s\S]*?\)/g, "");
+    this.commitAsked = /\b(commit|push)\b/i.test(own);
     this.outDone = 0;
     this.msgOut = 0;
     this.checkpoints.beginTurn(text.replace(/\s+/g, " ").slice(0, 50));
