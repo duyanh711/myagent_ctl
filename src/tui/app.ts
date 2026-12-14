@@ -1308,7 +1308,7 @@ export class App {
     const shown = lay.lines.slice(offset, offset + 8);
     const title = ` ${t.agent.displayName} · ${this.repo.title} › ${t.title}${t.worktree ? " ⎇" : ""} `;
     const tw = Math.min(width(title), W - 6);
-    const top = border("╭─") + c.gray(fit(title, tw)) + border("─".repeat(Math.max(0, W - 4 - tw)) + "╮");
+    const top = border("╭─") + c.gray(fit(title, tw)) + border("─".repeat(Math.max(0, W - 3 - tw)) + "╮");
     const rows = shown.map((l, i) => {
       const prompt = i === 0 && offset === 0 ? color("› ") : "  ";
       const text = !t.editor.value && i === 0 ? c.gray(t.busy ? "type to queue a message…" : `Ask ${t.agent.displayName}…  @ files · ! shell · / commands`) : l;
