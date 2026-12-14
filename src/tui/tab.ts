@@ -182,7 +182,9 @@ export class Tab implements AgentHost {
               const [add, del] = nums.get(file) ?? [0, 0];
               changes.push({ file, status, add, del });
             }
-            this.git = { branch: branchOut.trim(), changes };
+            const next = { branch: branchOut.trim(), changes };
+            if (JSON.stringify(next) === JSON.stringify(this.git)) return;
+            this.git = next;
             this.changed();
           });
         });

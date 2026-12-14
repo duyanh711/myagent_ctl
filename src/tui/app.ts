@@ -141,6 +141,8 @@ export class App {
     this.screen.enter();
     setInterval(() => {
       this.frame++;
+      // Pick up commits, checkouts and edits made outside mycode (another terminal, the editor).
+      if (this.frame % 25 === 0) this.repo?.sessions[this.repo.active]?.refreshGit();
       if (this.sessions.some((t) => t.busy) || this.noticeUntil) this.schedule();
       if (this.noticeUntil && Date.now() > this.noticeUntil) this.noticeUntil = 0;
     }, 120);
