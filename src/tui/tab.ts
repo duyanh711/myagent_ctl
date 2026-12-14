@@ -151,6 +151,7 @@ export class Tab implements AgentHost {
   }
 
   clearView() {
+    this.ctxPercent = null;
     this.blocks = [];
     this.tools.clear();
     this.todos = [];
@@ -275,7 +276,8 @@ export class Tab implements AgentHost {
     this.changed();
   }
 
-  setInfo(info: { model?: string; mode?: string; sessionId?: string }) {
+  setInfo(info: { model?: string; mode?: string; sessionId?: string; ctxPercent?: number }) {
+    if (info.ctxPercent != null) this.ctxPercent = info.ctxPercent;
     if (info.model) this.agent.model = info.model;
     if (info.mode) this.agent.mode = info.mode;
     this.changed();
@@ -296,7 +298,7 @@ export class Tab implements AgentHost {
     if (!s.ok && s.error && s.error !== "interrupted") this.notice(s.error, "error");
     this.status = s.ok ? "idle" : "error";
     this.agent.contextPercent().then((p) => {
-      this.ctxPercent = p;
+      if (p != null) this.ctxPercent = p;
       const parts = [
         `${s.ok ? c.green("✓") : c.red("✗")} ${fmtSecs(elapsed)}`,
         this.turnTools ? `${this.turnTools} tool${this.turnTools > 1 ? "s" : ""}` : "",

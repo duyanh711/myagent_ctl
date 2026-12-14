@@ -47,7 +47,7 @@ export interface AgentHost {
   notice(text: string, tone?: Tone): void;
   plan(text: string): void;
   setTodos(todos: Todo[]): void;
-  setInfo(info: { model?: string; mode?: string; sessionId?: string }): void;
+  setInfo(info: { model?: string; mode?: string; sessionId?: string; ctxPercent?: number }): void;
   setLiveTokens(outputTokens: number): void;
   turnEnd(stats: TurnStats): void;
   ask(a: Ask): Promise<Answer>;

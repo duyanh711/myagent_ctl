@@ -57,6 +57,8 @@ export class ClaudeAgent implements Agent {
   private outDone = 0;
   private msgOut = 0;
   private lastCost = 0;
+  /** Size of the context window, learned from getContextUsage (for live updates mid-turn). */
+  private ctxMax = 0;
   private sdkCommands: string[] = [];
   private checkpoints: Checkpoints;
   /** Whether the user's latest message asked to commit or push. */
@@ -218,7 +220,8 @@ export class ClaudeAgent implements Agent {
   async contextPercent() {
     if (!this.q) return null;
     try {
-      const u: any = await Promise.race([this.q.getContextUsage({ detail: "summary" }), new Promise((_, r) => setTimeout(r, 1500))]);
+      const u: any = await Promise.race([this.q.getContextUsage({ detail: "summary" }), new Promise((_, r) => setTimeout(r, 5000))]);
+      if (u?.maxTokens) this.ctxMax = u.maxTokens;
       return u?.percentage ?? null;
     } catch {
       return null;
@@ -331,6 +334,8 @@ export class ClaudeAgent implements Agent {
           this.mode = msg.permissionMode;
           this.sdkCommands = (msg.slash_commands ?? []) as string[];
           h.setInfo({ model: msg.model, mode: msg.permissionMode, sessionId: msg.session_id });
+          // Learn the window size now so the bar can move during the first turn.
+          this.contextPercent().then((p) => p != null && h.setInfo({ ctxPercent: p }));
         } else if (msg.subtype === "compact_boundary") {
           h.notice("conversation compacted", "info");
         }
@@ -364,6 +369,12 @@ export class ClaudeAgent implements Agent {
 
       case "assistant": {
         const sub = !!msg.parent_tool_use_id;
+        // Each API call reports how much context it used: move the bar during the turn too.
+        const u: any = (msg.message as any).usage;
+        if (!sub && u && this.ctxMax) {
+          const used = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
+          if (used) h.setInfo({ ctxPercent: Math.min(100, (used / this.ctxMax) * 100) });
+        }
         for (const block of msg.message.content as any[]) {
           if (block.type === "text" && !sub && !this.streamedText) h.assistantText(block.text);
           else if (block.type === "tool_use") {
