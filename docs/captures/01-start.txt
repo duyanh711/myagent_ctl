@@ -1,0 +1,32 @@
+ ✻ mycode │▎ 1 demo-app ○ │ + ctrl+t
+                                                                                   │ ◆ demo-app  ⎇ main
+                                                                                   │ ~/demo-app
+                                                                                   │
+                                                                                   │ SESSIONS 1  + new ctrl+n
+                                                                                   │ ▸○ new session                cl
+                                                                                   │   ctrl+↑/↓ switch · overview
+                                                                                   │
+                                                                                   │ THIS SESSION
+                             █▀▄▀█ █▄█ █▀▀ █▀█ █▀▄ █▀▀                             │ Claude default
+                             █ ▀ █  █  █▄▄ █▄█ █▄▀ ██▄                             │ ask before edits
+                                                                                   │ $0.000 · ↑0 ↓0 tokens
+                          ◆ Claude in ~/demo-app  ⎇ main                           │
+                                                                                   │
+     Try "explain this repo" · /review · @src/ · !git status · /bg write tests     │
+                                                                                   │
+ ctrl+n new session · ctrl+t open repo · ctrl+o overview · ctrl+p commands · ? help│
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+                                                                                   │
+╭─ Claude · demo-app › new session ────────────────────────────────────────────────────────────────────────────────────╮
+│ › Ask Claude…  @ files · ! shell · / commands                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ask before edits (shift+tab)                                                ctrl+o overview · ctrl+p commands · ? help

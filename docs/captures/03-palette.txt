@@ -1,0 +1,32 @@
+ ✻ mycode │▎ 1 demo-app ○2 │ + ctrl+t
+     ╭─ Commands ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+     │ › type to search                                                                                           │
+     │ ────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+     │ ❯ Overview of all sessions  ctrl+o                                                                         │
+     │   ○ demo-app › new session  Claude · idle                                                                  │
+     │   ○ demo-app › write tests  Claude · idle                                                                  │
+     │   New session in this repo  ctrl+n                                                                         │
+     │   Open another repo  ctrl+t                                                                                │
+     │   Close session  ctrl+w                                                                                    │
+     │   Toggle sidebar  ctrl+b                                                                                   │
+     │   Split view: this repo's sessions side by side  F3                                                        │
+     │   Toggle thinking  ctrl+r                                                                                  │
+     │   Edit prompt in $EDITOR  ctrl+g                                                                           │
+     │   Mouse scrolling on/off  off lets you select text without Shift                                           │
+     │   Help  ? or F1                                                                                            │
+     │   /help  keys and commands                                                                                 │
+     │   /overview  all sessions of all repos (ctrl+o)                                                            │
+     │   /new  new session in this repo (ctrl+n)                                                                  │
+     │   /bg  run a task in the background in its own worktree                                                    │
+     │   /open  open another repo as a tab (ctrl+t)                                                               │
+     │   /close  close this session (ctrl+w)                                                                      │
+     │   /merge  merge this worktree session into the main checkout                                               │
+     │   /discard  drop this worktree session and its changes                                                     │
+     │   /agent  switch this session to claude or codex                                                           │
+     │ ↑↓ select · enter open · esc cancel · 45 items                                                             │
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+                                                                                   │
+╭─ Claude · demo-app › write tests ────────────────────────────────────────────────────────────────────────────────────╮
+│ › Ask Claude…  @ files · ! shell · / commands                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ask before edits (shift+tab)                                                ctrl+o overview · ctrl+p commands · ? help
