@@ -15,7 +15,7 @@ import { c, bar, fmtSecs, fmtTokens, stripAnsi, renderTodos, describeTool, rende
 import { copyToClipboard, loadHistory, makeCompleter, notify, saveHistory } from "../extras.js";
 import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth, type AuthAction } from "../auth.js";
 import { Editor } from "./editor.js";
-import { InputParser, Screen, type Key } from "./term.js";
+import { InputParser, Screen, type Key, type Selection } from "./term.js";
 import { Tab } from "./tab.js";
 import { fit, fuzzy, width, wrap } from "./text.js";
 import {
@@ -94,6 +94,10 @@ export class App {
   /** Clickable regions of the last frame. */
   private hits: { row: number; x1: number; x2: number; fn: () => void; layer: "base" | "overlay" }[] = [];
   private overlayBox: { x: number; y: number; w: number; h: number } | null = null;
+  /** Areas a mouse selection stays inside (chat, sidebar, split panes, dialog), from the last frame. */
+  private boxes: Selection["box"][] = [];
+  /** Left button held: where it went down, and whether it has moved since (a drag, not a click). */
+  private press: { x: number; y: number; moved: boolean } | null = null;
 
   constructor(private config: Config) {
     this.showThinking = config.showThinking;
@@ -329,6 +333,7 @@ export class App {
         const pop = focused ? popupFor(pw).slice(0, Math.max(0, rh - 3 - boxLines.length)) : [];
         const bodyH = Math.max(1, rh - 1 - pop.length - boxLines.length);
         const body = this.chatPane(t, x, 1 + top + 1, pw, bodyH, focused);
+        this.box(x, 1 + top + 1, pw, bodyH);
         [...body, ...pop, ...boxLines].forEach((l, i) => (out[top + 1 + i] += fit(l, pw) + sep));
 
         const popRow = 1 + top + 1 + bodyH; // screen row of the first completion
@@ -648,8 +653,12 @@ export class App {
   // ─── Keys ─────────────────────────────────────────────────────────────────
 
   private key(k: Key) {
-    if (k.name === "click") return this.click(k.x ?? 0, k.y ?? 0);
+    if (k.name === "mousedown" || k.name === "mousedrag" || k.name === "mouseup") return this.mouseSelect(k.name, k.x ?? 0, k.y ?? 0);
     if (k.name === "rightclick") return;
+    if (this.screen.selection) {
+      this.screen.selection = null;
+      if (k.name === "escape") return;
+    }
     if (this.overlay) return this.overlayKey(k);
     const tab = this.tab;
 
@@ -753,6 +762,39 @@ export class App {
   }
 
   // ─── Mouse ────────────────────────────────────────────────────────────────
+
+  private box(x: number, y: number, w: number, h: number) {
+    if (w > 0 && h > 0) this.boxes.push({ x1: x, x2: x + w, y1: y, y2: y + h });
+  }
+
+  /** Left button: a press and release in place is a click; a drag selects text and copies it on release. */
+  private mouseSelect(ev: string, x: number, y: number) {
+    if (ev === "mousedown") {
+      this.press = { x, y, moved: false };
+      this.screen.selection = null;
+      return;
+    }
+    const p = this.press;
+    if (!p) return;
+    if (ev === "mousedrag") {
+      if (!p.moved && x === p.x && y === p.y) return;
+      p.moved = true;
+      const inside = (b: Selection["box"]) => p.x >= b.x1 && p.x < b.x2 && p.y >= b.y1 && p.y < b.y2;
+      // the dialog is drawn last, so it wins over the chat underneath
+      const box = [...this.boxes].reverse().find(inside) ?? { x1: 0, x2: this.screen.cols, y1: 0, y2: this.screen.rows };
+      this.screen.selection = { ax: p.x, ay: p.y, hx: x, hy: y, box };
+      return;
+    }
+    this.press = null;
+    if (!p.moved) return this.click(p.x, p.y);
+    const text = this.screen.selectedText();
+    if (!text.trim()) {
+      this.screen.selection = null;
+      return;
+    }
+    const n = text.split("\n").length;
+    this.flash(`⧉ copied ${text.length} chars${n > 1 ? ` (${n} lines)` : ""} via ${copyToClipboard(text)} · esc clears`);
+  }
 
   private hit(row: number, x1: number, x2: number, fn: () => void, layer: "base" | "overlay" = "base") {
     this.hits.push({ row, x1, x2, fn, layer });
@@ -921,7 +963,7 @@ export class App {
   private toggleMouse() {
     this.mouse = !this.mouse;
     this.screen.setMouse(this.mouse);
-    this.flash(`mouse scrolling ${this.mouse ? "on (Shift+drag selects text)" : "off (drag selects text; PgUp/PgDn scroll)"}`);
+    this.flash(`mouse ${this.mouse ? "on (drag selects and copies; Shift+drag uses the terminal's own selection)" : "off (the terminal selects text; PgUp/PgDn scroll)"}`);
   }
 
   // ─── Completion ───────────────────────────────────────────────────────────
@@ -1222,7 +1264,7 @@ export class App {
       { label: "Split view: this repo's sessions side by side", hint: "F3", value: () => this.toggleSplit() },
       { label: "Toggle thinking", hint: "ctrl+r", value: () => this.toggleThinking() },
       { label: "Edit prompt in $EDITOR", hint: "ctrl+g", value: () => this.externalEditor() },
-      { label: "Mouse scrolling on/off", hint: "off lets you select text without Shift", value: () => this.toggleMouse() },
+      { label: "Mouse on/off", hint: "off hands clicks and selection back to the terminal", value: () => this.toggleMouse() },
       { label: "Help", hint: "? or F1", value: () => this.help() },
       ...this.allCommands().map((it) => ({ label: it.label, hint: it.hint, value: () => this.command(it.value) })),
     ];
@@ -1261,7 +1303,7 @@ export class App {
       k("ctrl+b", "sidebar"),
       k("F3 · /split", "split view: up to 4 sessions of this repo side by side; click a pane to type there"),
       k("ctrl+l", "redraw"),
-      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; click outside closes a dialog"),
+      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; drag selects text and copies it (esc clears); click outside closes a dialog"),
       k("ctrl+c ×2 · ctrl+d", "quit (everything is saved and reopened next time)"),
       "",
       c.bold("Commands"),
@@ -1477,6 +1519,7 @@ export class App {
     if (!this.repos.length) return;
     const t = this.tab;
     this.hits = [];
+    this.boxes = [];
     const lines: string[] = [this.renderTabBar(W)];
 
     const splitOn = this.split && this.repo.sessions.length > 1;
@@ -1502,6 +1545,8 @@ export class App {
     const panes = splitOn ? this.splitPanes(chatW, chatH, comp, popupFor) : null;
     const chat = panes ? panes.lines : this.chatPane(t, 0, 1, chatW, chatH, true);
     const side = sideW ? this.renderSidebar(t, sideW, chatH) : { lines: [], acts: [] };
+    if (!panes) this.box(0, 1, chatW, chatH);
+    if (sideW) this.box(chatW + 1, 1, sideW, chatH);
     for (let i = 0; i < chatH; i++) {
       const left = fit(chat[i] ?? "", chatW);
       lines.push(sideW ? left + c.gray("│") + (side.lines[i] ?? " ".repeat(sideW)) : left);
@@ -1525,6 +1570,7 @@ export class App {
       box.lines.forEach((l, i) => (lines[y + i] = " ".repeat(x) + l + " ".repeat(Math.max(0, W - x - box.width))));
       if (box.cursor) cursor = { row: y + box.cursor.row, col: x + box.cursor.col };
       this.overlayBox = { x, y, w: box.width, h: box.lines.length };
+      this.box(x + 1, y + 1, box.width - 2, box.lines.length - 2); // inside the border
       for (const r of box.rows) this.hit(y + r.line, x, x + box.width, r.fn, "overlay");
     } else this.overlayBox = null;
 

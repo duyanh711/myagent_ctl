@@ -128,6 +128,40 @@ export function fit(s: string, w: number, ellipsis = true): string {
   return out + (out.includes("\x1b[") ? RESET : "") + " ".repeat(Math.max(0, w - used));
 }
 
+/** Plain text of columns [from, to) of a rendered line; a wide char counts if it starts inside. */
+export function sliceCols(s: string, from: number, to: number): string {
+  let col = 0;
+  let out = "";
+  for (const t of tokenize(s)) {
+    if (!("ch" in t)) continue;
+    if (col >= to) break;
+    if (col >= from) out += t.ch;
+    col += t.w;
+  }
+  return out;
+}
+
+/** Show columns [from, to) of a rendered line in reverse video (a selection), keeping its colors. */
+export function highlightCols(s: string, from: number, to: number): string {
+  if (to <= from) return s;
+  const ON = "\x1b[7m";
+  const OFF = "\x1b[27m";
+  let col = 0;
+  let out = "";
+  let inside = false;
+  for (const t of tokenize(s)) {
+    if ("ansi" in t) {
+      out += t.ansi + (inside ? ON : "");
+      continue;
+    }
+    if (!inside && col >= from && col < to) (out += ON), (inside = true);
+    else if (inside && col >= to) (out += OFF), (inside = false);
+    out += t.ch;
+    col += t.w;
+  }
+  return out + (inside ? OFF : "");
+}
+
 /** Simple fuzzy match: all query chars in order. Returns a score (higher is better) or -1. */
 export function fuzzy(query: string, text: string): number {
   if (!query) return 0;

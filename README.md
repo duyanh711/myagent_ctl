@@ -282,7 +282,7 @@ Code in an answer is drawn in a box with its language and a copy button:
 - **Click** anywhere on the box to copy the code (without the frame) to the clipboard.
 - `/copy code` copies the last code block of the last answer, `/copy code 2` the second one, `/copy` the whole answer.
 - Copying uses `wl-copy`, `xclip`, `xsel` or `pbcopy` when installed, otherwise the terminal's OSC 52 clipboard.
-- To select text by hand, hold **Shift** while dragging, or turn mouse capture off in the palette (`ctrl+p` → Mouse).
+- To copy any text on screen, drag over it with the mouse: it is highlighted and copied when you let go (`esc` clears the highlight). The selection stays inside the pane you started in (chat, sidebar, a split pane or a dialog). Shift+drag still gives you the terminal's own selection.
 
 ### Split view
 
@@ -362,7 +362,7 @@ Code in an answer is drawn in a box with its language and a copy button:
      │   Split view: this repo's sessions side by side  F3                                                        │
      │   Toggle thinking  ctrl+r                                                                                  │
      │   Edit prompt in $EDITOR  ctrl+g                                                                           │
-     │   Mouse scrolling on/off  off lets you select text without Shift                                           │
+     │   Mouse on/off  off hands clicks and selection back to the terminal                                        │
      │   Help  ? or F1                                                                                            │
      │   /help  keys and commands                                                                                 │
      │   /overview  all sessions of all repos (ctrl+o)                                                            │
@@ -504,7 +504,7 @@ If the `codex` CLI is installed, `ctrl+n` lets you pick Codex, `mycode --codex` 
 | an option in a dialog or picker | choose it (click outside a dialog closes it) |
 | the mode in the footer · `ctrl+o overview` · `ctrl+p commands` · `? help` | cycle mode · open them |
 
-The wheel scrolls the chat (and moves the selection in pickers). Hold **Shift** to select text while mouse capture is on.
+The wheel scrolls the chat (and moves the selection in pickers). Dragging selects text and copies it on release; hold **Shift** for the terminal's own selection.
 
 ### Commands
 
@@ -592,7 +592,7 @@ It runs mycode against a throwaway `HOME` and demo repo (your tabs, sessions and
 | `/login` fails | install Claude Code so the `claude` CLI is on PATH |
 | "usage limit reached" | switch to API billing, see [usage limits](#context-cost-and-usage-limits) |
 | still billed to the API | `/account`: an `ANTHROPIC_API_KEY` set in your shell overrides `/login` |
-| can't select text with the mouse | hold Shift, or `ctrl+p` → Mouse to turn capture off |
+| can't select text with the mouse | drag selects and copies; if your terminal sends no drag events, hold Shift or `ctrl+p` → Mouse to turn capture off |
 | copy does nothing | install `wl-copy` (Wayland) or `xclip` (X11); otherwise your terminal must support OSC 52 |
 | colors look wrong | use a terminal with 24-bit color (`COLORTERM=truecolor`); without it, diffs fall back to a gray background |
 | `mode change failed` when picking auto mode | your plan or model does not offer it; use ask or accept edits |
