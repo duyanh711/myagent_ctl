@@ -1,6 +1,6 @@
 // Raw terminal I/O: alternate screen, key/mouse/paste decoding, and a line-diffing renderer.
 
-import { highlightCols, sliceCols } from "./text.js";
+import { highlightCols } from "./text.js";
 
 export interface Key {
   name: string; // "a", "enter", "up", "pageup", "f1", "text", "paste", "wheelup"…
@@ -66,8 +66,8 @@ export class InputParser {
           const b = Number(m[1]);
           const pos = { x: Number(m[2]) - 1, y: Number(m[3]) - 1 };
           const btn = b & ~28; // drop shift/alt/ctrl bits
-          if (btn === 64) keys.push({ name: "wheelup", ...pos });
-          else if (btn === 65) keys.push({ name: "wheeldown", ...pos });
+          if ((btn & ~32) === 64) keys.push({ name: "wheelup", ...pos }); // some terminals add the motion bit while dragging
+          else if ((btn & ~32) === 65) keys.push({ name: "wheeldown", ...pos });
           else if (btn === 32) keys.push({ name: "mousedrag", ...pos }); // motion with the left button held
           else if (m[4] === "M" && btn === 0) keys.push({ name: "mousedown", ...pos });
           else if (m[4] === "m" && btn === 0) keys.push({ name: "mouseup", ...pos });
@@ -138,35 +138,14 @@ export class InputParser {
 const MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1002l\x1b[?1000l\x1b[?1006l";
 
-/** A mouse selection in screen cells: from the anchor to the head, inside a box. */
-export interface Selection {
-  ax: number;
-  ay: number;
-  hx: number;
-  hy: number;
-  box: { x1: number; x2: number; y1: number; y2: number }; // x2 and y2 exclusive
-}
-
-/** Per row, the columns [from, to) a selection covers (stream order, like a terminal). */
-function selRows(s: Selection): { row: number; from: number; to: number }[] {
-  const { box } = s;
-  const clampY = (y: number) => Math.min(box.y2 - 1, Math.max(box.y1, y));
-  const clampX = (x: number) => Math.min(box.x2 - 1, Math.max(box.x1, x));
-  let a = { x: clampX(s.ax), y: clampY(s.ay) };
-  let b = { x: clampX(s.hx), y: clampY(s.hy) };
-  if (b.y < a.y || (b.y === a.y && b.x < a.x)) [a, b] = [b, a];
-  const rows: { row: number; from: number; to: number }[] = [];
-  for (let y = a.y; y <= b.y; y++) rows.push({ row: y, from: y === a.y ? a.x : box.x1, to: y === b.y ? b.x + 1 : box.x2 });
-  return rows;
-}
-
 /** Full-screen output. Redraws only the rows that changed since the last frame. */
 export class Screen {
   private prev: string[] = [];
   /** The last frame as the app drew it, before the selection was painted on. */
-  private raw: string[] = [];
+  raw: string[] = [];
   private active = false;
-  selection: Selection | null = null;
+  /** Cells to show as selected in the next frames: columns [from, to) of a row. */
+  highlights: { row: number; from: number; to: number }[] = [];
 
   get cols() {
     return process.stdout.columns || 100;
@@ -201,20 +180,11 @@ export class Screen {
     process.stdout.write("\x1b[2J");
   }
 
-  /** The text under the selection, one line per row, trailing spaces dropped. */
-  selectedText(): string {
-    if (!this.selection) return "";
-    return selRows(this.selection)
-      .map((r) => sliceCols(this.raw[r.row] ?? "", r.from, r.to).replace(/\s+$/, ""))
-      .join("\n")
-      .replace(/^\n+|\n+$/g, "");
-  }
-
   draw(lines: string[], cursor: { row: number; col: number } | null) {
     this.raw = lines.slice();
-    if (this.selection) {
+    if (this.highlights.length) {
       lines = lines.slice();
-      for (const r of selRows(this.selection)) if (r.row < lines.length) lines[r.row] = highlightCols(lines[r.row], r.from, r.to);
+      for (const r of this.highlights) if (r.row < lines.length) lines[r.row] = highlightCols(lines[r.row], r.from, r.to);
     }
     let out = "\x1b[?2026h\x1b[?25l";
     for (let r = 0; r < lines.length; r++) {

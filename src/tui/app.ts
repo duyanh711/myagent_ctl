@@ -15,7 +15,8 @@ import { c, bar, fmtSecs, fmtTokens, stripAnsi, renderTodos, describeTool, rende
 import { copyToClipboard, loadHistory, makeCompleter, notify, saveHistory } from "../extras.js";
 import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth, type AuthAction } from "../auth.js";
 import { Editor } from "./editor.js";
-import { InputParser, Screen, type Key, type Selection } from "./term.js";
+import { InputParser, Screen, type Key } from "./term.js";
+import { paint, posAt, selectedText, type Box, type Sel } from "./select.js";
 import { Tab } from "./tab.js";
 import { fit, fuzzy, width, wrap } from "./text.js";
 import {
@@ -95,9 +96,13 @@ export class App {
   private hits: { row: number; x1: number; x2: number; fn: () => void; layer: "base" | "overlay" }[] = [];
   private overlayBox: { x: number; y: number; w: number; h: number } | null = null;
   /** Areas a mouse selection stays inside (chat, sidebar, split panes, dialog), from the last frame. */
-  private boxes: Selection["box"][] = [];
-  /** Left button held: where it went down, and whether it has moved since (a drag, not a click). */
-  private press: { x: number; y: number; moved: boolean } | null = null;
+  private boxes: Box[] = [];
+  /** Left button held: where it went down, where it is now, and whether it has moved (a drag, not a click). */
+  private press: { x: number; y: number; lx: number; ly: number; moved: boolean } | null = null;
+  /** The text selected with the mouse, kept highlighted until esc or another key. */
+  private sel: Sel | null = null;
+  /** Scrolls a chat pane while a drag is held above or below it. */
+  private dragScroll: ReturnType<typeof setInterval> | null = null;
 
   constructor(private config: Config) {
     this.showThinking = config.showThinking;
@@ -270,6 +275,7 @@ export class App {
     const pad = h - visible.length;
     while (visible.length < h) visible.unshift("");
     if (t.scroll > 0) visible[visible.length - 1] = c.select(c.yellow(` ↓ ${t.scroll} more lines · click or End to follow `));
+    this.boxes.push({ x1: x0, x2: x0 + w, y1: row0, y2: row0 + h, content: { key: t, lines: chat.map((l) => " " + l), first: startIdx - pad } });
     const out: string[] = [];
     for (let i = 0; i < h; i++) {
       out.push(fit(" " + visible[i], w));
@@ -333,7 +339,6 @@ export class App {
         const pop = focused ? popupFor(pw).slice(0, Math.max(0, rh - 3 - boxLines.length)) : [];
         const bodyH = Math.max(1, rh - 1 - pop.length - boxLines.length);
         const body = this.chatPane(t, x, 1 + top + 1, pw, bodyH, focused);
-        this.box(x, 1 + top + 1, pw, bodyH);
         [...body, ...pop, ...boxLines].forEach((l, i) => (out[top + 1 + i] += fit(l, pw) + sep));
 
         const popRow = 1 + top + 1 + bodyH; // screen row of the first completion
@@ -655,8 +660,16 @@ export class App {
   private key(k: Key) {
     if (k.name === "mousedown" || k.name === "mousedrag" || k.name === "mouseup") return this.mouseSelect(k.name, k.x ?? 0, k.y ?? 0);
     if (k.name === "rightclick") return;
-    if (this.screen.selection) {
-      this.screen.selection = null;
+    const wheel = k.name === "wheelup" || k.name === "wheeldown";
+    if (wheel && this.press?.moved && this.sel?.box.content) {
+      // scrolling while dragging: scroll the pane being selected in, the selection grows with it
+      const t = this.sel.box.content.key as Tab;
+      t.scroll = Math.max(0, t.scroll + (k.name === "wheelup" ? 3 : -3));
+      return;
+    }
+    // A selection in a chat pane follows its text when it scrolls; any other key (or scrolling a dialog) ends it.
+    if (this.sel && !(wheel && this.sel.box.content)) {
+      this.sel = null;
       if (k.name === "escape") return;
     }
     if (this.overlay) return this.overlayKey(k);
@@ -767,33 +780,80 @@ export class App {
     if (w > 0 && h > 0) this.boxes.push({ x1: x, x2: x + w, y1: y, y2: y + h });
   }
 
-  /** Left button: a press and release in place is a click; a drag selects text and copies it on release. */
+  /**
+   * Left button: a press and release in place is a click; a drag selects text and copies it on release.
+   * In a chat pane the wheel keeps working during the drag, and holding the pointer above or below the pane
+   * scrolls it, so a selection can be longer than the screen.
+   */
   private mouseSelect(ev: string, x: number, y: number) {
     if (ev === "mousedown") {
-      this.press = { x, y, moved: false };
-      this.screen.selection = null;
+      this.press = { x, y, lx: x, ly: y, moved: false };
+      this.sel = null;
+      this.stopDragScroll();
       return;
     }
     const p = this.press;
     if (!p) return;
+    p.lx = x;
+    p.ly = y;
     if (ev === "mousedrag") {
       if (!p.moved && x === p.x && y === p.y) return;
-      p.moved = true;
-      const inside = (b: Selection["box"]) => p.x >= b.x1 && p.x < b.x2 && p.y >= b.y1 && p.y < b.y2;
-      // the dialog is drawn last, so it wins over the chat underneath
-      const box = [...this.boxes].reverse().find(inside) ?? { x1: 0, x2: this.screen.cols, y1: 0, y2: this.screen.rows };
-      this.screen.selection = { ax: p.x, ay: p.y, hx: x, hy: y, box };
+      if (!p.moved) {
+        p.moved = true;
+        const inside = (b: Box) => p.x >= b.x1 && p.x < b.x2 && p.y >= b.y1 && p.y < b.y2;
+        // the dialog is drawn last, so it wins over the chat underneath
+        const box = [...this.boxes].reverse().find(inside) ?? { x1: 0, x2: this.screen.cols, y1: 0, y2: this.screen.rows };
+        this.sel = { box, anchor: posAt(box, p.x, p.y), head: posAt(box, x, y) };
+      }
+      const box = this.sel!.box;
+      if (box.content && (y < box.y1 || y >= box.y2)) this.startDragScroll();
       return;
     }
     this.press = null;
+    this.stopDragScroll();
     if (!p.moved) return this.click(p.x, p.y);
-    const text = this.screen.selectedText();
+    const sel = this.sel;
+    if (!sel) return;
+    sel.head = posAt(sel.box, x, y);
+    const text = selectedText(sel, this.screen.raw);
     if (!text.trim()) {
-      this.screen.selection = null;
+      this.sel = null;
       return;
     }
     const n = text.split("\n").length;
     this.flash(`⧉ copied ${text.length} chars${n > 1 ? ` (${n} lines)` : ""} via ${copyToClipboard(text)} · esc clears`);
+  }
+
+  private startDragScroll() {
+    if (this.dragScroll) return;
+    this.dragScroll = setInterval(() => {
+      const p = this.press;
+      const box = this.sel?.box;
+      const dir = p && box?.content ? (p.ly < box.y1 ? 1 : p.ly >= box.y2 ? -1 : 0) : 0;
+      if (!dir) return this.stopDragScroll();
+      const t = box!.content!.key as Tab;
+      t.scroll = Math.max(0, t.scroll + dir);
+      this.schedule();
+    }, 50);
+  }
+
+  private stopDragScroll() {
+    if (this.dragScroll) clearInterval(this.dragScroll);
+    this.dragScroll = null;
+  }
+
+  /** Where the selection is on screen in this frame (chat panes may have scrolled since the last one). */
+  private paintSelection(): { row: number; from: number; to: number }[] {
+    const s = this.sel;
+    if (!s) return [];
+    if (s.box.content) {
+      const key = s.box.content.key;
+      const box = this.boxes.find((b) => b.content?.key === key);
+      if (!box) return []; // that session is not on screen now
+      s.box = box;
+    }
+    if (this.press?.moved) s.head = posAt(s.box, this.press.lx, this.press.ly);
+    return paint(s);
   }
 
   private hit(row: number, x1: number, x2: number, fn: () => void, layer: "base" | "overlay" = "base") {
@@ -1303,7 +1363,7 @@ export class App {
       k("ctrl+b", "sidebar"),
       k("F3 · /split", "split view: up to 4 sessions of this repo side by side; click a pane to type there"),
       k("ctrl+l", "redraw"),
-      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; drag selects text and copies it (esc clears); click outside closes a dialog"),
+      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; drag selects text and copies it (wheel or past the edge scrolls meanwhile, esc clears); click outside closes a dialog"),
       k("ctrl+c ×2 · ctrl+d", "quit (everything is saved and reopened next time)"),
       "",
       c.bold("Commands"),
@@ -1545,7 +1605,6 @@ export class App {
     const panes = splitOn ? this.splitPanes(chatW, chatH, comp, popupFor) : null;
     const chat = panes ? panes.lines : this.chatPane(t, 0, 1, chatW, chatH, true);
     const side = sideW ? this.renderSidebar(t, sideW, chatH) : { lines: [], acts: [] };
-    if (!panes) this.box(0, 1, chatW, chatH);
     if (sideW) this.box(chatW + 1, 1, sideW, chatH);
     for (let i = 0; i < chatH; i++) {
       const left = fit(chat[i] ?? "", chatW);
@@ -1578,6 +1637,7 @@ export class App {
     lines.push(...popup, ...bottom.lines, footer);
     if (!cursor && panes?.cursor) cursor = panes.cursor;
     if (!cursor && bottom.cursor) cursor = { row: bottomTop + bottom.cursor.row, col: bottom.cursor.col };
+    this.screen.highlights = this.paintSelection();
     this.screen.draw(lines.slice(0, H), cursor);
   }
 

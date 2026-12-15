@@ -141,21 +141,23 @@ export function sliceCols(s: string, from: number, to: number): string {
   return out;
 }
 
-/** Show columns [from, to) of a rendered line in reverse video (a selection), keeping its colors. */
+/** Paint columns [from, to) of a rendered line as a selection: a blue background, keeping the text colors. */
 export function highlightCols(s: string, from: number, to: number): string {
   if (to <= from) return s;
-  const ON = "\x1b[7m";
-  const OFF = "\x1b[27m";
+  const ON = "\x1b[48;2;38;79;120m";
+  const OFF = "\x1b[49m";
   let col = 0;
   let out = "";
   let inside = false;
+  let sgr = ""; // the line's colors so far, to restore its own background after the selection
   for (const t of tokenize(s)) {
     if ("ansi" in t) {
+      sgr = /^\x1b\[0?m$/.test(t.ansi) ? "" : sgr + t.ansi;
       out += t.ansi + (inside ? ON : "");
       continue;
     }
     if (!inside && col >= from && col < to) (out += ON), (inside = true);
-    else if (inside && col >= to) (out += OFF), (inside = false);
+    else if (inside && col >= to) (out += OFF + sgr), (inside = false);
     out += t.ch;
     col += t.w;
   }
