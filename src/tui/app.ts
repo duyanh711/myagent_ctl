@@ -933,7 +933,7 @@ export class App {
       ["close", "close this session (ctrl+w)"], ["merge", "merge this worktree session into the main checkout"],
       ["discard", "drop this worktree session and its changes"], ["agent", "switch this session to claude or codex"],
       ["split", "show this repo's sessions side by side (F3)"], ["rename", "rename this session"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
-      ["sessions", "resume an earlier session in this folder"], ["undo", "revert the last turn's file edits"],
+      ["resume", "resume an earlier conversation in this folder"], ["undo", "revert the last turn's file edits"],
       ["changes", "changed files"], ["diff", "diff of this session's work"], ["context", "context window usage"],
       ["copy", "copy last answer · /copy code [n]: its last (or nth) code block"], ["save", "save conversation as Markdown"], ["clear", "new conversation in this session"],
       ["thinking", "show/hide thinking (ctrl+r)"], ["cost", "spend so far"],
@@ -941,7 +941,9 @@ export class App {
     ];
     const items: Item[] = own.map(([n, h]) => ({ label: "/" + n, hint: h, value: "/" + n }));
     for (const [n, p] of Object.entries(this.config.shortcuts)) items.push({ label: "/" + n, hint: "shortcut · " + p.replace("$ARGS", "…").slice(0, 50), value: "/" + n });
-    for (const n of this.tab.agent.commands()) if (!items.some((i) => i.value === "/" + n)) items.push({ label: "/" + n, hint: this.tab.agent.displayName, value: "/" + n });
+    for (const x of this.tab.agent.commands())
+      if (!items.some((i) => i.value === "/" + x.name))
+        items.push({ label: "/" + x.name, hint: `${this.tab.agent.displayName}${x.description ? " · " + x.description.replace(/\s+/g, " ").slice(0, 60) : ""}`, value: "/" + x.name });
     return items;
   }
 
@@ -1102,8 +1104,9 @@ export class App {
             this.schedule();
           },
         });
+      case "resume":
       case "sessions": {
-        if (tab.agent.kind !== "claude") return this.flash("session list is available for Claude sessions");
+        if (tab.agent.kind !== "claude") return this.flash("/resume is available for Claude sessions");
         const list = await listSessions({ dir: tab.cwd, limit: 50 }).catch(() => []);
         if (!list.length) return this.flash("no earlier sessions in this folder");
         return this.picker({

@@ -449,9 +449,9 @@ Everything lives in `~/.mycode/` (or `$MYCODE_HOME`):
 
 | To… | Do |
 |---|---|
-| start a new conversation in this session | `/clear` (the old one stays available in `/sessions`) |
+| start a new conversation in this session | `/clear` (the old one stays available in `/resume`) |
 | close a session | `ctrl+w` or `/close` |
-| resume an earlier Claude conversation in this folder | `/sessions`, or `mycode -r <id>` |
+| resume an earlier Claude conversation in this folder | `/resume`, or `mycode -r <id>` |
 | open without restoring tabs | `mycode --fresh` |
 | forget all tabs and sessions | quit, then `rm ~/.mycode/tabs.json` |
 
@@ -512,7 +512,7 @@ The wheel scrolls the chat (and moves the selection in pickers). Hold **Shift** 
 |---|---|
 | `/new` · `/bg <task>` · `/open [dir]` | new session · background session in a worktree · open a repo tab |
 | `/close` · `/rename <name>` · `/split` | close session · name it · split view |
-| `/overview` · `/sessions` | all sessions · resume an earlier conversation in this folder |
+| `/overview` · `/resume` | all sessions · resume an earlier conversation in this folder |
 | `/merge` · `/discard` · `/diff [file]` · `/changes` | finish a worktree session · show changes |
 | `/agent claude\|codex` · `/model` · `/mode` · `/plan` | switch agent, model, mode · plan mode |
 | `/undo` | revert the last turn's file edits (Claude) |
@@ -522,7 +522,7 @@ The wheel scrolls the chat (and moves the selection in pickers). Hold **Shift** 
 | `/review` `/commit` `/test` `/explain …` `/fix …` | prompt shortcuts (add your own in config) |
 | `/help` · `/exit` | keys and commands · quit |
 
-Anything else starting with `/` is passed to Claude Code, e.g. `/compact` or your `.claude/commands`.
+Anything else starting with `/` is passed to Claude Code, e.g. `/compact` or your `.claude/commands`. Those commands also show up in the `/` suggestions, with their descriptions: mycode remembers the last list Claude Code reported for each folder (in `~/.mycode/commands.json`), so they are there before the first message.
 
 ### Command-line flags
 
@@ -643,4 +643,4 @@ Tools under `mcp__mycode__*` are pre-approved by default. Remove that entry from
 
 ### How it works
 
-Each Claude session keeps one long-lived `query()` and feeds it user messages through an async queue (streaming input mode). That is what makes interrupt, `setModel` and `setPermissionMode` work mid-session. A `PreToolUse` hook records file snapshots for `/undo` and refuses commits the user did not ask for. `-p` mode makes one `query()` call with a string prompt. Sessions are saved by the SDK, so `-r` and `/sessions` resume them.
+Each Claude session keeps one long-lived `query()` and feeds it user messages through an async queue (streaming input mode). That is what makes interrupt, `setModel` and `setPermissionMode` work mid-session. A `PreToolUse` hook records file snapshots for `/undo` and refuses commits the user did not ask for. `-p` mode makes one `query()` call with a string prompt. Sessions are saved by the SDK, so `-r` and `/resume` resume them.

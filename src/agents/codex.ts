@@ -3,7 +3,7 @@
 // so its "modes" are sandbox levels.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import type { Agent, AgentHost, ModeInfo } from "./types.js";
+import type { Agent, AgentHost, ModeInfo, AgentCommand } from "./types.js";
 
 const MODES: ModeInfo[] = [
   { id: "read-only", label: "⏸ read-only", hint: "Codex can read and plan, not change files" },
@@ -187,7 +187,7 @@ export class CodexAgent implements Agent {
     return ["Context usage is not reported by codex exec."];
   }
 
-  commands() {
+  commands(): AgentCommand[] {
     return [];
   }
 }
