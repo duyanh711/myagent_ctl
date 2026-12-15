@@ -78,11 +78,17 @@ export interface Agent {
   /** Detail lines for /context. */
   contextDetail(): Promise<string[]>;
   /** Slash commands the agent itself understands (passed through as messages). */
-  commands(): string[];
+  commands(): AgentCommand[];
   /** Revert the last turn's file edits, if the backend tracks them. */
   undo?(): { label: string; files: string[] } | null;
   /** Files changed this session, if tracked by the backend. */
   changes?(): { file: string; add: number; del: number; status: string }[];
   /** Content a file had before the agent first changed it (for diffs outside git). */
   originalOf?(absPath: string): string;
+}
+
+/** A slash command the agent backend understands. */
+export interface AgentCommand {
+  name: string;
+  description?: string;
 }

@@ -1,5 +1,7 @@
 // Raw terminal I/O: alternate screen, key/mouse/paste decoding, and a line-diffing renderer.
 
+import { highlightCols } from "./text.js";
+
 export interface Key {
   name: string; // "a", "enter", "up", "pageup", "f1", "text", "paste", "wheelup"…
   ctrl?: boolean;
@@ -64,9 +66,11 @@ export class InputParser {
           const b = Number(m[1]);
           const pos = { x: Number(m[2]) - 1, y: Number(m[3]) - 1 };
           const btn = b & ~28; // drop shift/alt/ctrl bits
-          if (btn === 64) keys.push({ name: "wheelup", ...pos });
-          else if (btn === 65) keys.push({ name: "wheeldown", ...pos });
-          else if (m[4] === "M" && btn === 0) keys.push({ name: "click", ...pos });
+          if ((btn & ~32) === 64) keys.push({ name: "wheelup", ...pos }); // some terminals add the motion bit while dragging
+          else if ((btn & ~32) === 65) keys.push({ name: "wheeldown", ...pos });
+          else if (btn === 32) keys.push({ name: "mousedrag", ...pos }); // motion with the left button held
+          else if (m[4] === "M" && btn === 0) keys.push({ name: "mousedown", ...pos });
+          else if (m[4] === "m" && btn === 0) keys.push({ name: "mouseup", ...pos });
           else if (m[4] === "M" && btn === 2) keys.push({ name: "rightclick", ...pos });
           i += m[0].length;
           continue;
@@ -131,10 +135,17 @@ export class InputParser {
   }
 }
 
+const MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+const MOUSE_OFF = "\x1b[?1002l\x1b[?1000l\x1b[?1006l";
+
 /** Full-screen output. Redraws only the rows that changed since the last frame. */
 export class Screen {
   private prev: string[] = [];
+  /** The last frame as the app drew it, before the selection was painted on. */
+  raw: string[] = [];
   private active = false;
+  /** Cells to show as selected in the next frames: columns [from, to) of a row. */
+  highlights: { row: number; from: number; to: number }[] = [];
 
   get cols() {
     return process.stdout.columns || 100;
@@ -149,7 +160,7 @@ export class Screen {
       "\x1b[?1049h" + // alternate screen
         "\x1b[?25l" + // hide cursor while drawing
         "\x1b[?2004h" + // bracketed paste
-        "\x1b[?1000h\x1b[?1006h" + // mouse wheel (SGR)
+        MOUSE_ON + // clicks, drags and the wheel (SGR)
         "\x1b[2J",
     );
   }
@@ -157,11 +168,11 @@ export class Screen {
   leave() {
     if (!this.active) return;
     this.active = false;
-    process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l");
+    process.stdout.write(MOUSE_OFF + "\x1b[?2004l\x1b[?25h\x1b[0m\x1b[?1049l");
   }
 
   setMouse(on: boolean) {
-    process.stdout.write(on ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l");
+    process.stdout.write(on ? MOUSE_ON : MOUSE_OFF);
   }
 
   invalidate() {
@@ -170,6 +181,11 @@ export class Screen {
   }
 
   draw(lines: string[], cursor: { row: number; col: number } | null) {
+    this.raw = lines.slice();
+    if (this.highlights.length) {
+      lines = lines.slice();
+      for (const r of this.highlights) if (r.row < lines.length) lines[r.row] = highlightCols(lines[r.row], r.from, r.to);
+    }
     let out = "\x1b[?2026h\x1b[?25l";
     for (let r = 0; r < lines.length; r++) {
       if (this.prev[r] === lines[r]) continue;

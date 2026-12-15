@@ -128,6 +128,42 @@ export function fit(s: string, w: number, ellipsis = true): string {
   return out + (out.includes("\x1b[") ? RESET : "") + " ".repeat(Math.max(0, w - used));
 }
 
+/** Plain text of columns [from, to) of a rendered line; a wide char counts if it starts inside. */
+export function sliceCols(s: string, from: number, to: number): string {
+  let col = 0;
+  let out = "";
+  for (const t of tokenize(s)) {
+    if (!("ch" in t)) continue;
+    if (col >= to) break;
+    if (col >= from) out += t.ch;
+    col += t.w;
+  }
+  return out;
+}
+
+/** Paint columns [from, to) of a rendered line as a selection: a blue background, keeping the text colors. */
+export function highlightCols(s: string, from: number, to: number): string {
+  if (to <= from) return s;
+  const ON = "\x1b[48;2;38;79;120m";
+  const OFF = "\x1b[49m";
+  let col = 0;
+  let out = "";
+  let inside = false;
+  let sgr = ""; // the line's colors so far, to restore its own background after the selection
+  for (const t of tokenize(s)) {
+    if ("ansi" in t) {
+      sgr = /^\x1b\[0?m$/.test(t.ansi) ? "" : sgr + t.ansi;
+      out += t.ansi + (inside ? ON : "");
+      continue;
+    }
+    if (!inside && col >= from && col < to) (out += ON), (inside = true);
+    else if (inside && col >= to) (out += OFF + sgr), (inside = false);
+    out += t.ch;
+    col += t.w;
+  }
+  return out + (inside ? OFF : "");
+}
+
 /** Simple fuzzy match: all query chars in order. Returns a score (higher is better) or -1. */
 export function fuzzy(query: string, text: string): number {
   if (!query) return 0;

@@ -14,7 +14,10 @@ import type { Config } from "../config.js";
 import { customTools } from "../tools.js";
 import { Checkpoints } from "../checkpoints.js";
 import { describeTool, fmtTokens, renderDiff, stripAnsi } from "../ui.js";
-import type { Agent, AgentHost, ModeInfo, Todo } from "./types.js";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Agent, AgentCommand, AgentHost, ModeInfo, Todo } from "./types.js";
 
 // Pre-approving read-only tools in allowedTools is intentional; hide the SDK's note about it.
 process.removeAllListeners("warning");
@@ -26,6 +29,37 @@ process.on("warning", (w: Error & { code?: string }) => {
 const COMMIT_RULE =
   "Edit files in place in the working tree. Never run `git commit` or `git push` (or anything that creates commits, " +
   "such as `git merge` or `git rebase`) unless the user's latest message explicitly asks you to commit or push.";
+
+/** Last known slash commands per folder, so completion offers them before a session has started. */
+const COMMANDS_FILE = join(process.env.MYCODE_HOME || join(homedir(), ".mycode"), "commands.json");
+let commandCache: Record<string, AgentCommand[]> | undefined;
+
+function loadCommandCache(): Record<string, AgentCommand[]> {
+  if (!commandCache) {
+    try {
+      commandCache = JSON.parse(readFileSync(COMMANDS_FILE, "utf8"));
+    } catch {
+      commandCache = {};
+    }
+  }
+  return commandCache!;
+}
+
+/** Commands seen in `cwd`, or else the most recently saved list from any folder (the built-in ones match). */
+function cachedCommands(cwd: string): AgentCommand[] {
+  const all = loadCommandCache();
+  return all[cwd] ?? Object.values(all).at(-1) ?? [];
+}
+
+function saveCommands(cwd: string, cmds: AgentCommand[]) {
+  const all = loadCommandCache();
+  delete all[cwd]; // re-insert so this folder becomes the most recent
+  all[cwd] = cmds;
+  try {
+    mkdirSync(join(COMMANDS_FILE, ".."), { recursive: true });
+    writeFileSync(COMMANDS_FILE, JSON.stringify(all));
+  } catch {}
+}
 
 /** Shell commands that create commits or push them. */
 const COMMIT_CMD = /\bgit\b[^\n;&|]*?\s(commit|push|merge|rebase|cherry-pick|am|revert)\b/;
@@ -60,7 +94,7 @@ export class ClaudeAgent implements Agent {
   private lastCost = 0;
   /** Size of the context window, learned from getContextUsage (for live updates mid-turn). */
   private ctxMax = 0;
-  private sdkCommands: string[] = [];
+  private sdkCommands: AgentCommand[];
   private checkpoints: Checkpoints;
   /** Whether the user's latest message asked to commit or push. */
   private commitAsked = false;
@@ -74,6 +108,7 @@ export class ClaudeAgent implements Agent {
     this.model = opts.model ?? config.model;
     this.sessionId = opts.resume;
     this.checkpoints = new Checkpoints(host.cwd);
+    this.sdkCommands = cachedCommands(host.cwd);
   }
 
   /** Load the visible history of a resumed session into the tab. */
@@ -152,7 +187,7 @@ export class ClaudeAgent implements Agent {
 
   private start() {
     this.q = query({ prompt: this.input(), options: this.options() });
-    this.q.supportedCommands().then((cmds) => (this.sdkCommands = cmds.map((x) => x.name))).catch(() => {});
+    this.q.supportedCommands().then((cmds) => this.setCommands(cmds)).catch(() => {});
     this.pump();
   }
 
@@ -241,6 +276,13 @@ export class ClaudeAgent implements Agent {
 
   commands() {
     return this.sdkCommands;
+  }
+
+  /** Take a new command list, keeping descriptions already known for names that come without one. */
+  private setCommands(cmds: { name: string; description?: string }[]) {
+    const known = new Map(this.sdkCommands.map((x) => [x.name, x.description]));
+    this.sdkCommands = cmds.map((x) => ({ name: x.name, description: x.description || known.get(x.name) }));
+    saveCommands(this.host.cwd, this.sdkCommands);
   }
 
   undo() {
@@ -333,10 +375,12 @@ export class ClaudeAgent implements Agent {
           this.sessionId = msg.session_id;
           this.model = msg.model;
           this.mode = msg.permissionMode;
-          this.sdkCommands = (msg.slash_commands ?? []) as string[];
+          this.setCommands(((msg.slash_commands ?? []) as string[]).map((name) => ({ name })));
           h.setInfo({ model: msg.model, mode: msg.permissionMode, sessionId: msg.session_id });
           // Learn the window size now so the bar can move during the first turn.
           this.contextPercent().then((p) => p != null && h.setInfo({ ctxPercent: p }));
+        } else if (msg.subtype === "commands_changed") {
+          this.setCommands(msg.commands);
         } else if (msg.subtype === "compact_boundary") {
           h.notice("conversation compacted", "info");
         }
