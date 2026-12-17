@@ -2,10 +2,11 @@
 // Sessions are grouped by repo in the tab bar; the class keeps its old name Tab.
 
 import { execFile } from "node:child_process";
-import type { Agent, AgentHost, Answer, Ask, Todo, Tone, TurnStats } from "../agents/types.js";
+import type { Agent, AgentHost, Answer, Ask, FileChange, Todo, Tone, TurnStats } from "../agents/types.js";
 import { MarkdownStream } from "../markdown.js";
-import { c, describeResult, describeTool, fmtSecs, fmtTokens, renderDiff, renderTodos, setRenderCwd, setRenderWidth, toolDot } from "../ui.js";
+import { c, describeResult, describeTool, fmtSecs, fmtTokens, renderDiff, renderPatch, renderTodos, setRenderCwd, setRenderWidth, toolDot } from "../ui.js";
 import { expandMentions } from "../extras.js";
+import { describeImage, type PromptImage } from "../images.js";
 import { Editor } from "./editor.js";
 import { fit, width, wrap } from "./text.js";
 
@@ -13,7 +14,7 @@ type Block =
   | { kind: "user"; text: string }
   | { kind: "assistant"; text: string; done: boolean }
   | { kind: "thinking"; text: string; done: boolean; start: number; end?: number }
-  | { kind: "tool"; id: string; name: string; input: Record<string, any>; sub: boolean; start: number; end?: number; result?: { content: unknown; isError: boolean } }
+  | { kind: "tool"; id: string; name: string; input: Record<string, any>; sub: boolean; start: number; end?: number; result?: { content: unknown; isError: boolean }; files?: FileChange[] }
   | { kind: "notice"; text: string; tone: Tone }
   | { kind: "summary"; text: string }
   | { kind: "plan"; text: string }
@@ -42,6 +43,14 @@ export interface GitChange {
 let nextId = 1;
 const VERBS = ["Thinking", "Pondering", "Brewing", "Crafting", "Cooking", "Musing", "Tinkering", "Noodling", "Hatching", "Conjuring"];
 
+export const NEW_TITLE = "new session";
+
+/** A session title short enough for the tab bar, sidebar and pane titles. */
+export function shortTitle(s: string): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > 40 ? t.slice(0, 39) + "…" : t;
+}
+
 export class Tab implements AgentHost {
   readonly id = nextId++;
   title: string;
@@ -53,14 +62,19 @@ export class Tab implements AgentHost {
   asks: PendingAsk[] = [];
   queue: string[] = [];
   pendingContext: string[] = [];
+  /** Images pasted into the prompt, by their [Image #n] number; a message takes the ones it mentions. */
+  images = new Map<number, PromptImage>();
+  private imageSeq = 0;
   todos: Todo[] = [];
   git: { branch: string; changes: GitChange[] } | null = null;
   /** Set when this session runs in its own git worktree. */
   worktree?: { path: string; branch: string; base: string; root: string };
   /** Started with /bg: runs without being opened. */
   background = false;
-  /** True once the title came from the first prompt or /rename. */
+  /** The user chose the title (/rename). Otherwise it follows the agent's own title for the conversation. */
   named = false;
+  /** Restored from an older mycode, which also set `named` for titles it took from the first prompt. */
+  legacyNamed = false;
   showThinking = false;
 
   totalCost = 0;
@@ -82,7 +96,7 @@ export class Tab implements AgentHost {
     private onChange: () => void,
     private onEvent: (tab: Tab, ev: "done" | "waiting" | "error") => void,
   ) {
-    this.title = "new session";
+    this.title = NEW_TITLE;
     this.editor = new Editor(history);
     this.refreshGit();
   }
@@ -113,14 +127,21 @@ export class Tab implements AgentHost {
       this.notice(`queued: ${display.replace(/\s+/g, " ").slice(0, 80)}`, "info");
       return;
     }
-    const { text: expanded, attached } = expandMentions(text, this.cwd);
-    if (!this.named) {
-      const t = display.replace(/^\/\S+\s*/, "").replace(/\s+/g, " ").trim() || display;
-      this.title = t.length > 28 ? t.slice(0, 27) + "…" : t;
-      this.named = true;
+    const { text: expanded, attached, images, errors } = expandMentions(text, this.cwd);
+    const pasted: PromptImage[] = [];
+    for (const m of text.matchAll(/\[Image #(\d+)\]/g)) {
+      const img = this.images.get(Number(m[1]));
+      if (img && !pasted.includes(img)) pasted.push(img);
+    }
+    for (const img of pasted) for (const [n, x] of this.images) if (x === img) this.images.delete(n);
+    if (!this.named && this.title === NEW_TITLE) {
+      // until the agent has a title of its own (after the first turn), use the start of the prompt
+      this.title = shortTitle(display.replace(/^\/\S+\s*/, "") || display);
     }
     this.push({ kind: "user", text: display });
     if (attached.length) this.notice(`attached ${attached.join(", ")}`, "info");
+    for (const e of errors) this.notice(e, "warn");
+    const allImages = [...pasted, ...images];
     const full = this.pendingContext.length ? `${this.pendingContext.splice(0).join("\n\n")}\n\n${expanded}` : expanded;
     this.status = "busy";
     this.turnStart = Date.now();
@@ -129,8 +150,21 @@ export class Tab implements AgentHost {
     this.verb = VERBS[Math.floor(Math.random() * VERBS.length)];
     this.answerParts = [];
     this.scroll = 0;
-    this.agent.send(full);
+    this.agent.send(full, allImages);
     this.changed();
+  }
+
+  /** Keep an image for the next message; returns the token that stands for it in the prompt. */
+  addImage(img: PromptImage): string {
+    const n = ++this.imageSeq;
+    this.images.set(n, img);
+    return `[Image #${n}]`;
+  }
+
+  /** "[Image #1] PNG 812×430 · 96 KB" for a notice. */
+  imageLabel(token: string): string {
+    const img = this.images.get(Number(token.match(/\d+/)?.[0]));
+    return img ? `${token} ${describeImage(img)}` : token;
   }
 
   interrupt() {
@@ -141,6 +175,22 @@ export class Tab implements AgentHost {
     this.notice("interrupted · tell the agent what to do instead", "warn");
   }
 
+  /** Send what is queued right away, as one message: a running turn is stopped and the queue goes next. */
+  sendNow(): boolean {
+    if (!this.queue.length) return false;
+    const text = this.queue.splice(0).join("\n\n");
+    if (!this.busy) {
+      this.submit(text);
+      return true;
+    }
+    this.queue.push(text); // the end of the stopped turn sends it
+    this.agent.interrupt();
+    for (const a of [...this.asks]) a.resolve({ index: -1, text: "" });
+    this.asks = [];
+    this.notice("stopped the turn · sending the queued message now", "warn");
+    return true;
+  }
+
   addShell(cmd: string, output: string, code: number | null) {
     this.push({ kind: "shell", cmd, output, code });
     this.pendingContext.push(`<shell command="${cmd}" exit="${code}">\n${output.slice(-8000)}\n</shell>`);
@@ -148,6 +198,24 @@ export class Tab implements AgentHost {
 
   addLines(lines: string[]) {
     this.push({ kind: "lines", lines });
+  }
+
+  /** Take the agent's current title for the conversation, unless the user chose one. Returns whether it changed. */
+  async refreshTitle(): Promise<boolean> {
+    if (this.named && !this.legacyNamed) return false;
+    const t = await this.agent.titles?.().catch(() => undefined);
+    if (!t) return false;
+    if (this.legacyNamed) {
+      this.legacyNamed = false;
+      // an older mycode marked titles taken from the first prompt as named: free those, keep real renames
+      const head = this.title.replace(/…$/, "").trim();
+      if (!t.firstPrompt?.startsWith(head)) return false;
+      this.named = false;
+    }
+    if (!t.title || shortTitle(t.title) === this.title) return false;
+    this.title = shortTitle(t.title);
+    this.changed();
+    return true;
   }
 
   clearView() {
@@ -261,6 +329,13 @@ export class Tab implements AgentHost {
     b.end = Date.now();
     this.touch(b);
     if (/Edit|Write|Patch|Bash/.test(b.name)) this.refreshGit();
+  }
+
+  toolFiles(id: string, files: FileChange[]) {
+    const b = this.tools.get(id);
+    if (!b) return;
+    b.files = files;
+    this.touch(b);
   }
 
   notice(text: string, tone: Tone = "info") {
@@ -463,6 +538,7 @@ export class Tab implements AgentHost {
         rows.push(...renderDiff("", all.slice(0, 8).join("\n"), 8).map((l) => "    " + l));
         if (all.length > 8) rows.push(c.gray(`    … ${all.length} lines total`));
       }
+      if (b.files?.length) rows.push(...renderPatch(b.files, 20).map((l) => "    " + l));
     }
     if (b.result) {
       const t = b.end! - b.start;

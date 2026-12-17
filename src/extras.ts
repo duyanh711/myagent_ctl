@@ -6,6 +6,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { out } from "./ui.js";
+import { isImagePath, readImageFile, type PromptImage } from "./images.js";
 
 // ─── Git ────────────────────────────────────────────────────────────────────
 
@@ -29,16 +30,23 @@ export function gitInfo(cwd: string): { branch: string; dirty: number } | null {
 const MAX_FILE = 100_000;
 
 /** Attach the contents of every @path in the prompt that names a file (or lists a folder). */
-export function expandMentions(text: string, cwd: string): { text: string; attached: string[] } {
+export function expandMentions(text: string, cwd: string): { text: string; attached: string[]; images: PromptImage[]; errors: string[] } {
   const attached: string[] = [];
   const blocks: string[] = [];
+  const images: PromptImage[] = [];
+  const errors: string[] = [];
   for (const m of text.matchAll(/(?:^|\s)@([^\s]+)/g)) {
     const p = resolve(cwd, m[1].replace(/[,.;:!?)]+$/, ""));
     if (!existsSync(p)) continue;
     const rel = relative(cwd, p) || ".";
     try {
       const st = statSync(p);
-      if (st.isDirectory()) {
+      if (st.isFile() && isImagePath(p)) {
+        const img = readImageFile(p, rel);
+        if ("error" in img) errors.push(img.error);
+        else images.push(img);
+        if ("error" in img) continue;
+      } else if (st.isDirectory()) {
         const entries = readdirSync(p, { withFileTypes: true })
           .filter((e) => !e.name.startsWith(".") && e.name !== "node_modules")
           .map((e) => e.name + (e.isDirectory() ? "/" : ""));
@@ -53,7 +61,7 @@ export function expandMentions(text: string, cwd: string): { text: string; attac
       attached.push(rel);
     } catch {}
   }
-  return { text: blocks.length ? `${text}\n\n${blocks.join("\n\n")}` : text, attached };
+  return { text: blocks.length ? `${text}\n\n${blocks.join("\n\n")}` : text, attached, images, errors };
 }
 
 // ─── !shell ─────────────────────────────────────────────────────────────────
@@ -102,6 +110,16 @@ export function copyToClipboard(text: string): string {
   }
   out(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
   return "terminal (OSC 52)";
+}
+
+/**
+ * Why a copy that went out as OSC 52 did not reach the clipboard, if we can tell. VTE terminals (GNOME Terminal,
+ * Tilix, Terminator…) ignore OSC 52, so without a clipboard tool nothing is copied there.
+ */
+export function clipboardProblem(via: string): string | undefined {
+  if (!via.includes("OSC 52") || !process.env.VTE_VERSION) return;
+  const tool = process.env.WAYLAND_DISPLAY ? "wl-clipboard" : "xclip";
+  return `run sudo apt install ${tool} (this terminal ignores OSC 52)`;
 }
 
 export function notify(title: string, body: string) {

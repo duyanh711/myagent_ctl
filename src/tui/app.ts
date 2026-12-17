@@ -3,21 +3,23 @@
 
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { listSessions } from "@anthropic-ai/claude-agent-sdk";
-import type { Config } from "../config.js";
-import type { AgentKind } from "../agents/types.js";
+import { SETTINGS, findSetting, parseSetting, saveSetting, settingText, type Config, type SettingDef } from "../config.js";
+import type { AgentKind, McpServer } from "../agents/types.js";
 import { ClaudeAgent } from "../agents/claude.js";
 import { CodexAgent } from "../agents/codex.js";
 import { codeBlocksOf } from "../markdown.js";
-import { c, bar, fmtSecs, fmtTokens, stripAnsi, renderTodos, describeTool, renderDiff, setRenderWidth } from "../ui.js";
-import { copyToClipboard, loadHistory, makeCompleter, notify, saveHistory } from "../extras.js";
+import { c, bar, fmtSecs, fmtTokens, stripAnsi, renderTodos, describeTool, renderDiff, renderPatch, setRenderWidth } from "../ui.js";
+import { clipboardProblem, copyToClipboard, loadHistory, makeCompleter, notify, saveHistory } from "../extras.js";
+import { imagesFromPaste, readClipboardImage, type PromptImage } from "../images.js";
 import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth, type AuthAction } from "../auth.js";
 import { Editor } from "./editor.js";
 import { InputParser, Screen, type Key } from "./term.js";
 import { paint, posAt, selectedText, type Box, type Sel } from "./select.js";
-import { Tab } from "./tab.js";
+import { NEW_TITLE, Tab, shortTitle } from "./tab.js";
 import { fit, fuzzy, width, wrap } from "./text.js";
 import {
   TABS_FILE, home, short, writeJson, hasCodex, isGitRepo, findRepos, createWorktree, worktreeDiff, worktreeStat,
@@ -66,9 +68,22 @@ interface OpenOpts {
   mode?: string;
   title?: string;
   named?: boolean;
+  legacyNamed?: boolean;
   worktree?: Worktree;
   activate?: boolean;
   background?: boolean;
+}
+
+/** "120 chars (3 lines)" */
+function describeText(text: string): string {
+  const n = text.split("\n").length;
+  return `${text.length} chars${n > 1 ? ` (${n} lines)` : ""}`;
+}
+
+/** Whether Claude Code has a session file for this id (a session started but never used leaves none). */
+function listSessionFile(cwd: string, id: string): boolean {
+  const dir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+  return existsSync(join(dir, `${id}.jsonl`));
 }
 
 export class App {
@@ -83,6 +98,8 @@ export class App {
   private frame = 0;
   private scheduled = false;
   private quitArmed = 0;
+  /** ctrl+x was pressed: the next key finishes the chord (s: send the queue now). */
+  private chordX = false;
   private compSel = 0;
   private compKey = "";
   private showThinking: boolean;
@@ -205,7 +222,9 @@ export class App {
     tab.background = !!opts.background;
     if (opts.title) tab.title = opts.title;
     tab.named = !!opts.named;
+    tab.legacyNamed = !!opts.legacyNamed;
     this.attachAgent(tab, kind, opts);
+    if (opts.resume) tab.refreshTitle().then((changed) => changed && this.saveState());
     repo.sessions.push(tab);
     if (opts.activate !== false) {
       this.activeRepo = ri;
@@ -275,7 +294,8 @@ export class App {
     const pad = h - visible.length;
     while (visible.length < h) visible.unshift("");
     if (t.scroll > 0) visible[visible.length - 1] = c.select(c.yellow(` ↓ ${t.scroll} more lines · click or End to follow `));
-    this.boxes.push({ x1: x0, x2: x0 + w, y1: row0, y2: row0 + h, content: { key: t, lines: chat.map((l) => " " + l), first: startIdx - pad } });
+    const code = t.blocks.length ? chat.map((_, i) => t.lineCodes[i] !== undefined) : undefined;
+    this.boxes.push({ x1: x0, x2: x0 + w, y1: row0, y2: row0 + h, content: { key: t, lines: chat.map((l) => " " + l), first: startIdx - pad, code } });
     const out: string[] = [];
     for (let i = 0; i < h; i++) {
       out.push(fit(" " + visible[i], w));
@@ -439,7 +459,7 @@ export class App {
     const where = `${this.repoOf(t)?.title ?? ""} › ${t.title}`;
     if (ev === "waiting") {
       if (!visible) {
-        notify("mycode", `${where}: ${t.agent.displayName} needs your answer`);
+        if (this.config.notifications) notify("mycode", `${where}: ${t.agent.displayName} needs your answer`);
         this.flash(`? ${where} needs you · ctrl+o`);
       }
     } else {
@@ -456,9 +476,17 @@ export class App {
         t.notice(`background task done${stat ? " · " + stat : ""} · /diff to review · /merge to apply · /discard to drop`, "ok");
       }
       const n = this.config.notifyAfterSeconds;
-      if (!visible || (n > 0 && elapsed > n * 1000)) notify("mycode", `${where}: ${ev === "done" ? "done" : "failed"} in ${fmtSecs(elapsed)}`);
+      if (this.config.notifications && (!visible || (n > 0 && elapsed > n * 1000))) notify("mycode", `${where}: ${ev === "done" ? "done" : "failed"} in ${fmtSecs(elapsed)}`);
+      this.followTitle(t);
     }
     this.saveState();
+  }
+
+  /** After a turn, take the agent's title for the conversation; it may come a few seconds late, so look again. */
+  private followTitle(t: Tab) {
+    const look = () => t.refreshTitle().then((changed) => changed && this.saveState());
+    look();
+    setTimeout(look, 8000).unref();
   }
 
   saveState() {
@@ -474,6 +502,7 @@ export class App {
             sessionId: t.agent.sessionId,
             title: t.title,
             named: t.named,
+            userTitle: t.named,
             model: t.agent.model,
             mode: t.agent.mode,
             worktree: t.worktree,
@@ -487,8 +516,11 @@ export class App {
   restore() {
     const st = loadState();
     for (const r of st.repos) {
-      for (const s of r.sessions)
-        this.openSession(r.root, s.agent, { resume: s.sessionId, model: s.model, mode: s.mode, title: s.title, named: s.named, worktree: s.worktree, activate: false });
+      for (const s of r.sessions) {
+        // userTitle is saved since titles follow Claude Code's; before that, named also meant "titled from the first prompt"
+        const named = s.userTitle ?? !!s.named;
+        this.openSession(r.root, s.agent, { resume: s.sessionId, model: s.model, mode: s.mode, title: s.title, named, legacyNamed: s.userTitle === undefined && named, worktree: s.worktree, activate: false });
+      }
       const repo = this.repos.find((x) => x.root === r.root);
       if (repo) repo.active = Math.min(r.active ?? 0, repo.sessions.length - 1);
     }
@@ -667,6 +699,13 @@ export class App {
       t.scroll = Math.max(0, t.scroll + (k.name === "wheelup" ? 3 : -3));
       return;
     }
+    // ctrl+c copies a selection (as in most terminals) instead of interrupting
+    if (this.sel && k.ctrl && k.name === "c") {
+      const text = selectedText(this.sel, this.screen.raw);
+      this.sel = null;
+      if (text.trim()) this.copy(text, describeText(text));
+      return;
+    }
     // A selection in a chat pane follows its text when it scrolls; any other key (or scrolling a dialog) ends it.
     if (this.sel && !(wheel && this.sel.box.content)) {
       this.sel = null;
@@ -674,6 +713,17 @@ export class App {
     }
     if (this.overlay) return this.overlayKey(k);
     const tab = this.tab;
+
+    // ctrl+x s: send now (what is typed joins the queue; a running turn is stopped)
+    if (this.chordX) {
+      this.chordX = false;
+      this.noticeUntil = 0;
+      if (k.name === "s" || (k.name === "text" && k.text?.toLowerCase() === "s")) return this.sendNow(tab);
+      if (k.name === "escape" || (k.ctrl && k.name === "x")) return;
+    } else if (k.ctrl && k.name === "x") {
+      this.chordX = true;
+      return this.flash("ctrl+x … s send now · esc cancels");
+    }
 
     if (k.ctrl && k.name === "c") {
       if (tab.asks.length || tab.busy) return tab.interrupt();
@@ -692,6 +742,21 @@ export class App {
     if ((k.ctrl || k.alt) && k.name === "up") return this.switchSession(this.repo.active - 1);
 
     if (tab.asks.length) return this.askKey(k);
+
+    // a backslash right before the cursor + enter: new line (shift+enter reaches us as a plain enter in most terminals)
+    if (k.name === "enter" && !k.alt && !k.shift && tab.editor.value[tab.editor.cursor - 1] === "\\") {
+      const ed = tab.editor;
+      ed.value = ed.value.slice(0, ed.cursor - 1) + ed.value.slice(ed.cursor);
+      ed.cursor--;
+      return ed.insert("\n");
+    }
+    // images: ctrl+v pastes one from the clipboard; pasting or dropping image files attaches them
+    if (k.ctrl && k.name === "v") return this.pasteImage();
+    if (k.name === "paste") {
+      if (!k.text?.trim()) return this.pasteImage(); // some terminals paste nothing when the clipboard holds only an image
+      const imgs = imagesFromPaste(k.text, tab.cwd);
+      if (imgs) return this.attachImages(imgs);
+    }
 
     // completion popup
     const comp = this.completions();
@@ -781,7 +846,7 @@ export class App {
   }
 
   /**
-   * Left button: a press and release in place is a click; a drag selects text and copies it on release.
+   * Left button: a press and release in place is a click; a drag selects text, which ctrl+c copies.
    * In a chat pane the wheel keeps working during the drag, and holding the pointer above or below the pane
    * scrolls it, so a selection can be longer than the screen.
    */
@@ -820,8 +885,14 @@ export class App {
       this.sel = null;
       return;
     }
-    const n = text.split("\n").length;
-    this.flash(`⧉ copied ${text.length} chars${n > 1 ? ` (${n} lines)` : ""} via ${copyToClipboard(text)} · esc clears`);
+    this.flash(`${describeText(text)} selected · ctrl+c copies · esc clears`);
+  }
+
+  /** Copy to the clipboard and say so, or say why it could not be copied. */
+  private copy(text: string, what: string) {
+    const via = copyToClipboard(text);
+    const problem = clipboardProblem(via);
+    this.flash(problem ? `⚠ not copied · ${problem}` : `⧉ copied ${what} via ${via}`);
   }
 
   private startDragScroll() {
@@ -877,7 +948,7 @@ export class App {
 
   private copyCode(code: string) {
     const n = code ? code.split("\n").length : 0;
-    this.flash(`⧉ copied code block (${n} line${n === 1 ? "" : "s"}) via ${copyToClipboard(code)}`);
+    this.copy(code, `code block (${n} line${n === 1 ? "" : "s"})`);
   }
 
   /** Click on a line of the conversation. */
@@ -899,7 +970,8 @@ export class App {
       typeof v === "string" ? v : Array.isArray(v) ? v.map((x: any) => (x?.type === "text" ? x.text : x?.type ? `[${x.type}]` : "")).join("\n") : v == null ? "" : JSON.stringify(v, null, 2);
     const input = b.name === "Bash" ? [c.green("$ ") + String(inp.command ?? "")] : JSON.stringify(inp, null, 2).split("\n").map((l: string) => c.gray(l));
     const out = b.result ? text(b.result.content).replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").slice(0, 3000) : [c.gray("(still running)")];
-    this.info(stripAnsi(describeTool(b.name, inp)), [...input, "", c.gray("── output " + (b.end ? `(${fmtSecs(b.end - b.start)})` : "")), ...out.map((l) => (b.result?.isError ? c.red(l) : l))]);
+    const files = b.files?.length ? [c.gray("── files changed"), ...renderPatch(b.files, 1e6), ""] : [];
+    this.info(stripAnsi(describeTool(b.name, inp)), [...input, "", ...files, c.gray("── output " + (b.end ? `(${fmtSecs(b.end - b.start)})` : "")), ...out.map((l) => (b.result?.isError ? c.red(l) : l))]);
   }
 
   /** Whole-file diff for a changed file (vs HEAD, or vs where a worktree started). */
@@ -961,6 +1033,106 @@ export class App {
     try {
       tab.editor.set(readFileSync(file, "utf8").replace(/\n$/, ""));
     } catch {}
+  }
+
+  /**
+   * /claude: hand this session to the interactive `claude` (it has tools an SDK session never gets,
+   * such as Artifacts and mods); when it exits, the tab resumes the conversation with what was added there.
+   */
+  private openInClaude(tab: Tab) {
+    if (tab.agent.kind !== "claude") return this.flash("/claude needs a Claude session (this one is Codex)");
+    if (!hasClaudeCli()) return this.flash("the claude CLI is not on PATH");
+    if (tab.busy) return this.flash("wait for the current turn to finish (or Esc)");
+    const { model, mode } = tab.agent;
+    // a session with no turn yet has no id: give claude one, so the tab can pick the conversation up afterwards
+    const fresh = !tab.agent.sessionId;
+    const id = tab.agent.sessionId ?? randomUUID();
+    tab.agent.close(); // one process per conversation: two would write the same session file
+    this.sel = null;
+    this.screen.leave();
+    process.stdin.setRawMode(false);
+    const ignore = () => {};
+    process.on("SIGINT", ignore);
+    process.stdout.write(`mycode → claude · session ${id} · exit claude (ctrl+d or /exit) to come back\n`);
+    const r = spawnSync("claude", fresh ? ["--session-id", id] : ["--resume", id], { cwd: tab.cwd, stdio: "inherit" });
+    process.off("SIGINT", ignore);
+    process.stdin.setRawMode(true);
+    this.screen.enter();
+    this.screen.invalidate();
+    // pick the conversation up again with whatever was said in claude
+    const back = !fresh || listSessionFile(tab.cwd, id);
+    tab.clearView();
+    this.attachAgent(tab, "claude", { resume: back ? id : undefined, model, mode });
+    if (back) void tab.refreshTitle().then(() => this.schedule());
+    this.saveState();
+    this.flash(r.error ? `could not start claude: ${r.error.message}` : back ? "back from claude · the conversation goes on here" : "back from claude");
+  }
+
+  // ─── MCP ──────────────────────────────────────────────────────────────────
+
+  /** /mcp: the session's MCP servers (failed first, connectors waiting for sign-in last); pick one to reconnect, enable or disable it. */
+  private async mcpMenu(tab: Tab) {
+    const a = tab.agent;
+    if (!a.mcpServers) return this.flash(`${a.displayName} sessions: manage MCP servers with \`codex mcp\``);
+    this.flash("checking MCP servers…");
+    this.schedule();
+    let list;
+    try {
+      list = await a.mcpServers();
+    } catch (e) {
+      return this.flash(`could not read MCP status: ${(e as Error).message}`);
+    }
+    if (!list.length) return this.flash("this session has no MCP servers");
+    const rank = { failed: 0, pending: 1, connected: 2, disabled: 3, "needs-auth": 4 } as const;
+    const icon = { failed: c.red("✗"), "needs-auth": c.yellow("!"), pending: c.gray("…"), connected: c.green("●"), disabled: c.gray("○") } as const;
+    const count = (s: string) => list.filter((x) => x.status === s).length;
+    list.sort((x, y) => rank[x.status] - rank[y.status] || x.name.localeCompare(y.name));
+    this.picker({
+      title: `MCP servers · ${count("connected")} connected · ${count("failed")} failed · ${count("needs-auth")} need sign-in`,
+      placeholder: "type to filter · enter for actions",
+      items: list.map((s) => ({
+        label: `${icon[s.status]} ${s.name}`,
+        hint: [s.status, s.tools ? `${s.tools} tools` : "", s.scope ?? "", s.error ? s.error.replace(/\s+/g, " ").slice(0, 60) : ""].filter(Boolean).join(" · "),
+        value: s,
+      })),
+      onPick: (it) => it && this.mcpActions(tab, it.value),
+    });
+  }
+
+  private mcpActions(tab: Tab, s: McpServer) {
+    const a = tab.agent;
+    const run = async (what: string, fn: () => Promise<void>) => {
+      this.flash(`${what} ${s.name}…`);
+      this.schedule();
+      try {
+        await fn();
+        const now = (await a.mcpServers!()).find((x) => x.name === s.name);
+        this.flash(`${s.name}: ${now?.status ?? "gone"}${now?.error ? " · " + now.error : ""}`);
+      } catch (e) {
+        this.flash(`${what} ${s.name} failed: ${(e as Error).message}`);
+      }
+      this.schedule();
+    };
+    const items: Item[] = [];
+    if (s.status !== "disabled") items.push({ label: "Reconnect", hint: "connect to it again", value: () => run("reconnecting", () => a.mcpReconnect!(s.name)) });
+    items.push(
+      s.status === "disabled"
+        ? { label: "Enable", hint: "turn it on for this session", value: () => run("enabling", () => a.mcpSetEnabled!(s.name, true)) }
+        : { label: "Disable", hint: "turn it off for this session", value: () => run("disabling", () => a.mcpSetEnabled!(s.name, false)) },
+    );
+    if (s.status === "needs-auth")
+      items.push({
+        label: "How to sign in",
+        hint: s.scope === "claudeai" ? "connect it on claude.ai, then Reconnect" : "run claude, then /mcp",
+        value: () =>
+          this.info(`${s.name} needs sign-in`, [
+            s.scope === "claudeai"
+              ? "This is a claude.ai connector. Connect it at claude.ai → Settings → Connectors (same account), then come back and choose Reconnect."
+              : "Sign in once from Claude Code: run `claude`, type /mcp, pick this server and authenticate. Then choose Reconnect here.",
+          ]),
+      });
+    if (s.error) items.push({ label: "Show error", value: () => this.info(`${s.name} · error`, s.error!.split("\n")) });
+    this.picker({ title: `${s.name} · ${s.status}`, items, onPick: (it) => it?.value?.() });
   }
 
   // ─── Accounts ─────────────────────────────────────────────────────────────
@@ -1026,6 +1198,103 @@ export class App {
     this.flash(`mouse ${this.mouse ? "on (drag selects and copies; Shift+drag uses the terminal's own selection)" : "off (the terminal selects text; PgUp/PgDn scroll)"}`);
   }
 
+  // ─── Images ───────────────────────────────────────────────────────────────
+
+  private pasteImage() {
+    const img = readClipboardImage();
+    this.attachImages([img]);
+  }
+
+  /** Put an [Image #n] token in the prompt for each image; the message takes the images whose tokens it still has. */
+  private attachImages(imgs: (PromptImage | { error: string })[]) {
+    const tab = this.tab;
+    const tokens: string[] = [];
+    for (const img of imgs) {
+      if ("error" in img) {
+        this.flash(img.error);
+        continue;
+      }
+      tokens.push(tab.addImage(img));
+    }
+    if (!tokens.length) return;
+    const ed = tab.editor;
+    const before = ed.value[ed.cursor - 1];
+    ed.insert((before && !/\s/.test(before) ? " " : "") + tokens.join(" ") + " ");
+    this.flash(`📎 ${tokens.map((t) => tab.imageLabel(t)).join(" · ")} · delete the token to drop it`);
+  }
+
+  // ─── Settings ─────────────────────────────────────────────────────────────
+
+  /** /settings: the list · /settings <name>: its choices · /settings <name> <value>: set it. */
+  private settingsCommand(arg: string) {
+    if (!arg) return this.settingsMenu();
+    const [name, ...rest] = arg.split(/\s+/);
+    const d = findSetting(name);
+    if (!d) return this.flash(`unknown setting "${name}" · ${SETTINGS.map((x) => x.key).join(", ")}`);
+    if (!rest.length) return this.settingChoices(d);
+    const r = parseSetting(d, rest.join(" "));
+    if ("error" in r) return this.flash(r.error);
+    this.applySetting(d, r.value);
+  }
+
+  private settingsMenu(selected = 0) {
+    const w = Math.max(...SETTINGS.map((d) => d.label.length)) + 2;
+    this.picker({
+      title: "Settings · enter changes · saved to ~/.mycode/config.json",
+      items: SETTINGS.map((d) => ({
+        label: `${d.label.padEnd(w)}${c.accent(settingText(this.config, d).padEnd(10))}`,
+        hint: d.hint + (d.live ? "" : " · new sessions"),
+        value: d,
+      })),
+      placeholder: "type to filter",
+      onPick: (it) => {
+        if (!it) return;
+        const d: SettingDef = it.value;
+        const back = SETTINGS.indexOf(d);
+        // on/off flips right away; anything else picks from its choices
+        if (d.options.length === 2 && d.options.every((o) => typeof o.value === "boolean")) {
+          this.applySetting(d, !this.config[d.key]);
+          return this.settingsMenu(back);
+        }
+        this.settingChoices(d, back);
+      },
+    });
+    (this.overlay as Picker).selected = selected;
+  }
+
+  private settingChoices(d: SettingDef, back?: number) {
+    const now = settingText(this.config, d);
+    this.picker({
+      title: `${d.label} · ${d.hint}`,
+      items: d.options.map((o) => ({ label: o.label + (o.label === now ? c.accent("  ●") : ""), hint: o.hint, value: o })),
+      custom: d.custom ? (d.custom === "number" ? "Use this number" : "Use this model ID") : undefined,
+      placeholder: d.custom ? `pick, or type a ${d.custom === "number" ? "number" : "model ID"}` : "pick one",
+      onPick: (it, text) => {
+        if (it) this.applySetting(d, it.value.value);
+        else if (text.trim()) {
+          const r = parseSetting(d, text);
+          if ("error" in r) return this.flash(r.error);
+          this.applySetting(d, r.value);
+        }
+        if (back !== undefined) this.settingsMenu(back);
+      },
+    });
+    const i = d.options.findIndex((o) => o.label === now);
+    if (i > 0) (this.overlay as Picker).selected = i;
+  }
+
+  private applySetting(d: SettingDef, value: unknown) {
+    let saved: { path: string; note?: string };
+    try {
+      saved = saveSetting(this.config, d.key, value);
+    } catch (e) {
+      return this.flash(`could not save: ${(e as Error).message}`);
+    }
+    if (d.key === "showThinking" && !!value !== this.showThinking) this.toggleThinking();
+    const when = d.live ? "" : " · applies to new sessions and /clear";
+    this.flash(`${d.label} → ${settingText(this.config, d)}${when}${saved.note ? " · " + saved.note : ""}`);
+  }
+
   // ─── Completion ───────────────────────────────────────────────────────────
 
   private allCommands(): Item[] {
@@ -1034,11 +1303,11 @@ export class App {
       ["bg", "run a task in the background in its own worktree"], ["open", "open another repo as a tab (ctrl+t)"],
       ["close", "close this session (ctrl+w)"], ["merge", "merge this worktree session into the main checkout"],
       ["discard", "drop this worktree session and its changes"], ["agent", "switch this session to claude or codex"],
-      ["split", "show this repo's sessions side by side (F3)"], ["rename", "rename this session"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
+      ["split", "show this repo's sessions side by side (F3)"], ["rename", "name this session · no name: follow Claude's title"], ["model", "pick model"], ["mode", "pick permission/sandbox mode"], ["plan", "plan mode"],
       ["resume", "resume an earlier conversation in this folder"], ["undo", "revert the last turn's file edits"],
-      ["changes", "changed files"], ["diff", "diff of this session's work"], ["context", "context window usage"],
+      ["changes", "changed files"], ["diff", "diff of this session's work"], ["context", "context window usage"], ["mcp", "MCP servers: status, reconnect, enable/disable"], ["claude", "continue this session in Claude Code itself (Artifacts, mods); exit it to come back"],
       ["copy", "copy last answer · /copy code [n]: its last (or nth) code block"], ["save", "save conversation as Markdown"], ["clear", "new conversation in this session"],
-      ["thinking", "show/hide thinking (ctrl+r)"], ["cost", "spend so far"],
+      ["thinking", "show/hide thinking (ctrl+r)"], ["settings", "change mycode settings (saved to ~/.mycode/config.json)"], ["cost", "spend so far"],
       ["login", "sign in / switch account (Claude, Codex)"], ["logout", "sign out of Claude"], ["account", "which account is in use"], ["exit", "quit"],
     ];
     const items: Item[] = own.map(([n, h]) => ({ label: "/" + n, hint: h, value: "/" + n }));
@@ -1078,6 +1347,20 @@ export class App {
   }
 
   // ─── Input & commands ─────────────────────────────────────────────────────
+
+  private sendNow(tab: Tab) {
+    if (tab.editor.value.trim()) {
+      if (!tab.busy && !tab.queue.length) return this.submitInput(); // nothing to jump ahead of
+      const text = tab.editor.value.trim();
+      if (/^[!/]/.test(text)) return this.flash("send now takes a message, not a command: press enter for that");
+      tab.editor.remember(text);
+      saveHistory(text);
+      tab.editor.clear();
+      tab.queue.push(text);
+    }
+    if (!tab.sendNow()) return this.flash("nothing queued · type a message, then ctrl+x s sends it now");
+    tab.scroll = 0;
+  }
 
   private submitInput() {
     const tab = this.tab;
@@ -1151,9 +1434,18 @@ export class App {
         });
       case "split":
         return this.toggleSplit();
+      case "claude":
+        return this.openInClaude(tab);
       case "rename":
-        if (arg) {
-          tab.title = arg;
+        if (!arg) {
+          // no name: go back to the title Claude Code keeps for the conversation
+          tab.named = false;
+          tab.legacyNamed = false;
+          tab.title = NEW_TITLE;
+          await tab.refreshTitle();
+          this.flash(tab.title === NEW_TITLE ? "the title will follow the conversation" : `title follows the conversation: ${tab.title}`);
+        } else {
+          tab.title = shortTitle(arg);
           tab.named = true;
         }
         this.saveState();
@@ -1174,6 +1466,7 @@ export class App {
         tab.agent.close();
         this.attachAgent(tab, tab.agent.kind, { model: tab.agent.model, mode: tab.agent.mode });
         tab.clearView();
+        if (!tab.named) tab.title = NEW_TITLE; // the new conversation gets its own title
         this.saveState();
         return;
       case "model": {
@@ -1221,8 +1514,8 @@ export class App {
           onPick: (it) => {
             if (!it) return;
             const s = it.value;
-            const t = this.openSession(this.repo.root, "claude", { resume: s.sessionId, worktree: tab.worktree, named: true });
-            t.title = (s.customTitle || s.summary || s.firstPrompt || "resumed").replace(/\s+/g, " ").slice(0, 28);
+            const t = this.openSession(this.repo.root, "claude", { resume: s.sessionId, worktree: tab.worktree, named: !!s.customTitle });
+            t.title = shortTitle(s.customTitle || s.summary || s.firstPrompt || "resumed");
           },
         });
       }
@@ -1254,6 +1547,8 @@ export class App {
           this.info(`git diff${arg ? " " + arg : ""}`, err ? [c.red(err.message)] : out ? out.split("\n") : [c.gray("no unstaged changes")]),
         );
         return;
+      case "mcp":
+        return this.mcpMenu(tab);
       case "context":
         try {
           return this.info("Context", await tab.agent.contextDetail());
@@ -1269,7 +1564,7 @@ export class App {
           if (n < 1 || n > blocks.length) return this.flash(`the last answer has ${blocks.length} code block(s)`);
           return this.copyCode(blocks[n - 1]);
         }
-        return this.flash(`copied ${tab.lastAnswer.length} chars via ${copyToClipboard(tab.lastAnswer)}`);
+        return this.copy(tab.lastAnswer, `${tab.lastAnswer.length} chars`);
       case "save": {
         const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
         const file = resolve(tab.cwd, arg || `mycode-${stamp}.md`);
@@ -1278,6 +1573,9 @@ export class App {
       }
       case "thinking":
         return this.toggleThinking();
+      case "settings":
+      case "setting":
+        return this.settingsCommand(arg);
       case "login":
         return this.loginMenu();
       case "logout": {
@@ -1325,6 +1623,7 @@ export class App {
       { label: "Toggle thinking", hint: "ctrl+r", value: () => this.toggleThinking() },
       { label: "Edit prompt in $EDITOR", hint: "ctrl+g", value: () => this.externalEditor() },
       { label: "Mouse on/off", hint: "off hands clicks and selection back to the terminal", value: () => this.toggleMouse() },
+      { label: "Settings", hint: "/settings", value: () => this.settingsMenu() },
       { label: "Help", hint: "? or F1", value: () => this.help() },
       ...this.allCommands().map((it) => ({ label: it.label, hint: it.hint, value: () => this.command(it.value) })),
     ];
@@ -1348,7 +1647,9 @@ export class App {
       "",
       c.bold("Input"),
       k("enter", "send (while busy: queue)"),
-      k("alt+enter · ctrl+j", "new line"),
+      k("ctrl+x s", "send now: stop the running turn and send the queue (and what is typed)"),
+      k("\\ enter · alt+enter · ctrl+j", "new line"),
+      k("ctrl+v", "paste an image from the clipboard (a screenshot); dropping image files or @file.png also attaches"),
       k("ctrl+g", "write the prompt in $EDITOR"),
       k("@path · !command · /command", "attach file · run shell · command (Tab completes)"),
       k("↑ / ↓", "history"),
@@ -1363,7 +1664,7 @@ export class App {
       k("ctrl+b", "sidebar"),
       k("F3 · /split", "split view: up to 4 sessions of this repo side by side; click a pane to type there"),
       k("ctrl+l", "redraw"),
-      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; drag selects text and copies it (wheel or past the edge scrolls meanwhile, esc clears); click outside closes a dialog"),
+      k("mouse", "click repo tabs, sessions, + new, changed files (diff), tool lines (full output/diff), code blocks (copy), dialog options, footer; wheel scrolls; drag selects text, ctrl+c copies it (wheel or past the edge scrolls meanwhile, esc clears); click outside closes a dialog"),
       k("ctrl+c ×2 · ctrl+d", "quit (everything is saved and reopened next time)"),
       "",
       c.bold("Commands"),
@@ -1544,7 +1845,7 @@ export class App {
     const top = border("╭─") + c.gray(fit(title, tw)) + border("─".repeat(Math.max(0, W - 3 - tw)) + "╮");
     const rows = shown.map((l, i) => {
       const prompt = i === 0 && offset === 0 ? color("› ") : "  ";
-      const text = !t.editor.value && i === 0 ? c.gray(t.busy ? "type to queue a message…" : `Ask ${t.agent.displayName}…  @ files · ! shell · / commands`) : l;
+      const text = !t.editor.value && i === 0 ? c.gray(t.busy ? "type to queue a message…" : `Ask ${t.agent.displayName}…  @ files · ctrl+v image · ! shell · / commands · \\⏎ new line`) : l;
       return border("│") + " " + fit(prompt + text, W - 4) + " " + border("│");
     });
     return { lines: [top, ...rows, border("╰" + "─".repeat(W - 2) + "╯")], cursor: { row: 1 + lay.row - offset, col: 4 + lay.col } };
@@ -1558,7 +1859,7 @@ export class App {
     let mid = "";
     if (this.noticeUntil) mid = c.yellow(this.notice);
     else if (waiting) mid = c.yellow(`? ${waiting} other session${waiting > 1 ? "s" : ""} need you · ctrl+o`);
-    else if (t.queue.length) mid = c.gray(`${t.queue.length} queued`);
+    else if (t.queue.length) mid = c.gray(`${t.queue.length} queued · ctrl+x s send now`);
     const right = c.gray("ctrl+o overview · ctrl+p commands · ? help ");
     const gap = W - width(left) - width(mid) - width(right);
     const row = this.screen.rows - 1;

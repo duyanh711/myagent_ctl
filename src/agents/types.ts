@@ -1,6 +1,17 @@
 // The contract between a coding agent backend (Claude, Codex) and the tab that shows it.
 
+import type { PromptImage } from "../images.js";
+
 export type AgentKind = "claude" | "codex";
+
+/** A file a command changed: unified diff hunks (lines starting with @@, +, - or a space). */
+export interface FileChange {
+  file: string;
+  status: "new" | "modified" | "deleted";
+  add: number;
+  del: number;
+  patch: string[];
+}
 export type Tone = "info" | "ok" | "warn" | "error";
 
 export interface Todo {
@@ -44,6 +55,8 @@ export interface AgentHost {
   thinkingEnd(): void;
   toolStart(id: string, name: string, input: Record<string, any>, sub: boolean): void;
   toolResult(id: string, content: unknown, isError: boolean): void;
+  /** Files a tool call changed without a file tool (e.g. a Bash command), with their diffs. */
+  toolFiles?(id: string, files: FileChange[]): void;
   notice(text: string, tone?: Tone): void;
   plan(text: string): void;
   setTodos(todos: Todo[]): void;
@@ -68,7 +81,8 @@ export interface Agent {
   mode: string;
   model?: string;
   sessionId?: string;
-  send(text: string): void;
+  /** Send a message; images go with it. */
+  send(text: string, images?: PromptImage[]): void;
   interrupt(): void;
   close(): void;
   setMode(mode: string): Promise<void>;
@@ -85,6 +99,26 @@ export interface Agent {
   changes?(): { file: string; add: number; del: number; status: string }[];
   /** Content a file had before the agent first changed it (for diffs outside git). */
   originalOf?(absPath: string): string;
+  /** The session's MCP servers and their state (Claude). */
+  mcpServers?(): Promise<McpServer[]>;
+  mcpReconnect?(name: string): Promise<void>;
+  mcpSetEnabled?(name: string, enabled: boolean): Promise<void>;
+  /** The title the backend keeps for this conversation, if it keeps one, and the conversation's first prompt. */
+  titles?(): Promise<AgentTitles | undefined>;
+}
+
+export interface McpServer {
+  name: string;
+  status: "connected" | "failed" | "needs-auth" | "pending" | "disabled";
+  error?: string;
+  /** Where it is configured: user, project, local, claudeai (a claude.ai connector), plugin… */
+  scope?: string;
+  tools?: number;
+}
+
+export interface AgentTitles {
+  title?: string;
+  firstPrompt?: string;
 }
 
 /** A slash command the agent backend understands. */

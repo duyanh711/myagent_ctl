@@ -1,6 +1,7 @@
 // Claude backend: one long-lived Agent SDK query per tab, fed by an input queue.
 
 import {
+  getSessionInfo,
   getSessionMessages,
   query,
   type Options,
@@ -10,14 +11,15 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { Config } from "../config.js";
+import { claudeCodeChromeDefault, type Config } from "../config.js";
 import { customTools } from "../tools.js";
 import { Checkpoints } from "../checkpoints.js";
 import { describeTool, fmtTokens, renderDiff, stripAnsi } from "../ui.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Agent, AgentCommand, AgentHost, ModeInfo, Todo } from "./types.js";
+import type { Agent, AgentCommand, AgentHost, AgentTitles, McpServer, ModeInfo, Todo } from "./types.js";
+import { userContent, type PromptImage } from "../images.js";
 
 // Pre-approving read-only tools in allowedTools is intentional; hide the SDK's note about it.
 process.removeAllListeners("warning");
@@ -25,10 +27,12 @@ process.on("warning", (w: Error & { code?: string }) => {
   if (w.code !== "CLAUDE_SDK_CAN_USE_TOOL_SHADOWED") console.error(`${w.name}: ${w.message}`);
 });
 
-/** Rule appended to every system prompt: edits go to the working tree, commits only on request. */
+/** Rule appended to every system prompt: edits go to the working tree with file tools, commits only on request. */
 const COMMIT_RULE =
   "Edit files in place in the working tree. Never run `git commit` or `git push` (or anything that creates commits, " +
-  "such as `git merge` or `git rebase`) unless the user's latest message explicitly asks you to commit or push.";
+  "such as `git merge` or `git rebase`) unless the user's latest message explicitly asks you to commit or push. " +
+  "Change files with the Edit and Write tools rather than shell commands (sed, heredocs, inline scripts), so the user " +
+  "sees each change as a diff; use the shell for edits only when a tool can't do it, e.g. a mechanical change across many files.";
 
 /** Last known slash commands per folder, so completion offers them before a session has started. */
 const COMMANDS_FILE = join(process.env.MYCODE_HOME || join(homedir(), ".mycode"), "commands.json");
@@ -95,6 +99,7 @@ export class ClaudeAgent implements Agent {
   /** Size of the context window, learned from getContextUsage (for live updates mid-turn). */
   private ctxMax = 0;
   private sdkCommands: AgentCommand[];
+  private startedAt = 0;
   private checkpoints: Checkpoints;
   /** Whether the user's latest message asked to commit or push. */
   private commitAsked = false;
@@ -108,6 +113,7 @@ export class ClaudeAgent implements Agent {
     this.model = opts.model ?? config.model;
     this.sessionId = opts.resume;
     this.checkpoints = new Checkpoints(host.cwd);
+    this.checkpoints.onBashChanges = (id, files) => this.host.toolFiles?.(id, files);
     this.sdkCommands = cachedCommands(host.cwd);
   }
 
@@ -140,7 +146,10 @@ export class ClaudeAgent implements Agent {
 
   private options(): Options {
     const c = this.config;
+    // Claude Code turns Chrome on by itself only in its own interactive UI; an SDK session needs the flag
+    const chrome = c.chrome ?? claudeCodeChromeDefault();
     return {
+      ...(chrome ? { extraArgs: { chrome: null } } : {}),
       cwd: this.host.cwd,
       abortController: this.abort,
       model: this.model,
@@ -186,6 +195,7 @@ export class ClaudeAgent implements Agent {
   }
 
   private start() {
+    this.startedAt = Date.now();
     this.q = query({ prompt: this.input(), options: this.options() });
     this.q.supportedCommands().then((cmds) => this.setCommands(cmds)).catch(() => {});
     this.pump();
@@ -207,7 +217,7 @@ export class ClaudeAgent implements Agent {
     }
   }
 
-  send(text: string) {
+  send(text: string, images: PromptImage[] = []) {
     // Only the user's own words count, not attached files or shell output (e.g. `git log`).
     const own = text.replace(/<(shell|file|directory)\b[^>]*>[\s\S]*?<\/\1>/g, "").replace(/\(Note: [\s\S]*?\)/g, "");
     this.commitAsked = /\b(commit|push)\b/i.test(own);
@@ -215,7 +225,7 @@ export class ClaudeAgent implements Agent {
     this.msgOut = 0;
     this.checkpoints.beginTurn(text.replace(/\s+/g, " ").slice(0, 50));
     if (!this.q) this.start();
-    this.queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null } as SDKUserMessage);
+    this.queue.push({ type: "user", message: { role: "user", content: userContent(text, images) }, parent_tool_use_id: null } as SDKUserMessage);
     this.wake?.();
     this.wake = null;
   }
@@ -246,6 +256,28 @@ export class ClaudeAgent implements Agent {
   private ensure() {
     if (!this.q) this.start();
     return this.q!;
+  }
+
+  /** MCP servers as Claude Code sees them. Starts the session if needed (no message is sent) and waits for servers still connecting. */
+  async mcpServers(): Promise<McpServer[]> {
+    const q = this.ensure();
+    // claude.ai connectors are listed a couple of seconds after the session starts
+    const settle = this.startedAt + 3000 - Date.now();
+    if (settle > 0) await new Promise((r) => setTimeout(r, settle));
+    let st = await q.mcpServerStatus();
+    for (let i = 0; i < 8 && st.some((s) => s.status === "pending"); i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      st = await q.mcpServerStatus();
+    }
+    return st.map((s) => ({ name: s.name, status: s.status, error: s.error, scope: s.scope ?? s.source, tools: s.tools?.length }));
+  }
+
+  mcpReconnect(name: string) {
+    return this.ensure().reconnectMcpServer(name);
+  }
+
+  mcpSetEnabled(name: string, enabled: boolean) {
+    return this.ensure().toggleMcpServer(name, enabled);
   }
 
   async listModels() {
@@ -287,6 +319,18 @@ export class ClaudeAgent implements Agent {
 
   undo() {
     return this.checkpoints.undo();
+  }
+
+  /**
+   * Claude Code titles every session itself and keeps the title current as the conversation goes on. The SDK reports
+   * it as customTitle (a rename made in Claude Code wins over it), and summary falls back to the first prompt.
+   */
+  async titles(): Promise<AgentTitles | undefined> {
+    if (!this.sessionId) return;
+    const info = await getSessionInfo(this.sessionId, { dir: this.host.cwd }).catch(() => undefined);
+    if (!info) return;
+    const norm = (s?: string) => (s ?? "").replace(/\s+/g, " ").trim();
+    return { title: norm(info.customTitle) || undefined, firstPrompt: norm(info.firstPrompt) || undefined };
   }
 
   changes() {

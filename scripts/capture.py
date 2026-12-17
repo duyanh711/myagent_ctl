@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import select
 import shutil
 import signal
@@ -100,7 +101,7 @@ def make_demo_home():
 
 def write_demo_session(home, repo):
     """Save a short finished conversation where the Claude Agent SDK looks for it, and make its edits in the repo."""
-    folder = home / ".claude" / "projects" / str(repo).replace("/", "-").replace(".", "-")
+    folder = home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(repo))  # how Claude Code names project folders
     folder.mkdir(parents=True, exist_ok=True)
     rows = []
 
@@ -129,6 +130,7 @@ def write_demo_session(home, repo):
     add("assistant", [{"type": "text", "text":
         "Done. `greet` now strips the name, so:\n\n```python\n>>> greet(\"  Ada \")\n'Hello, Ada!'\n```\n\n"
         "Run `pytest` to check both tests."}])
+    rows.append({"type": "ai-title", "aiTitle": "Strip spaces in greet()", "sessionId": DEMO_SESSION_ID})  # Claude Code's own title
     (folder / f"{DEMO_SESSION_ID}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
     for file, old, new in (("src/app.py", APP_OLD, APP_NEW), ("tests/test_app.py", TEST_OLD, TEST_NEW)):

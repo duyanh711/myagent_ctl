@@ -10,8 +10,11 @@ export interface Box {
   x2: number;
   y1: number;
   y2: number;
-  /** For a chat pane: whose conversation, all of its lines as drawn, and the line shown at row y1 (< 0 when padded). */
-  content?: { key: object; lines: string[]; first: number };
+  /**
+   * For a chat pane: whose conversation, all of its lines as drawn, the line shown at row y1 (< 0 when padded),
+   * and which lines belong to a framed code block.
+   */
+  content?: { key: object; lines: string[]; first: number; code?: boolean[] };
 }
 
 /** A point of a selection: a content line in a chat pane, otherwise a screen row; col counts from the box's left edge. */
@@ -58,16 +61,27 @@ export function paint(s: Sel): { row: number; from: number; to: number }[] {
   return out;
 }
 
-/** The selected text, one line per line, trailing spaces dropped. `screen` is the last frame, for boxes without content. */
+/**
+ * The selected text as plain text: the screen's layout is taken off each line (the margin and indents mycode draws,
+ * and the frame around code blocks, keeping the code's own indentation). `screen` is the last frame, for boxes
+ * without content.
+ */
 export function selectedText(s: Sel, screen: string[]): string {
   const { box } = s;
-  return spans(s)
-    .map((sp) =>
-      box.content
-        ? sliceCols(box.content.lines[sp.line] ?? "", sp.from, sp.to)
-        : sliceCols(screen[sp.line] ?? "", box.x1 + sp.from, box.x1 + sp.to),
-    )
-    .map((l) => l.replace(/\s+$/, ""))
-    .join("\n")
-    .replace(/^\n+|\n+$/g, "");
+  const out: string[] = [];
+  for (const sp of spans(s)) {
+    if (!box.content) {
+      out.push(sliceCols(screen[sp.line] ?? "", box.x1 + sp.from, box.x1 + sp.to).trim());
+      continue;
+    }
+    const text = sliceCols(box.content.lines[sp.line] ?? "", sp.from, sp.to);
+    if (!box.content.code?.[sp.line]) {
+      out.push(text.trim());
+      continue;
+    }
+    const t = text.trimStart();
+    if (/^[╭╰]/.test(t)) continue; // the frame's top and bottom
+    out.push(t.replace(/^│ ?/, "").replace(/\s*│\s*$/, "").trimEnd());
+  }
+  return out.join("\n").replace(/^\n+|\n+$/g, "");
 }

@@ -6,7 +6,7 @@ A terminal workspace for coding agents, built on the [Claude Agent SDK](https://
 
 - **Repos as tabs, sessions inside them.** Several Claude or Codex conversations per repo, each in your checkout or in its own git worktree, side by side in split view if you like.
 - **You stay in charge.** Approve edits and commands one by one or pick a mode; every edit shows its diff; Claude never commits unless you ask.
-- **Made for the mouse too.** Click tabs, sessions, changed files, tool lines and code blocks; drag over any text to copy it.
+- **Made for the mouse too.** Click tabs, sessions, changed files, tool lines and code blocks; drag over any text and press `ctrl+c` to copy it.
 
 **Contents**
 
@@ -100,7 +100,8 @@ Status icons, used in tabs, the sidebar and pane titles: `⠧` working, `?` wait
 ### Repos and sessions
 
 - **Tabs are repos.** `mycode` opens the current folder; `mycode ~/code/api ~/code/web` opens one tab per folder. `ctrl+t` searches your repos (under `~/Documents`, `~/code`, `~/projects`… plus recent folders) or takes a path. Switch tabs with `alt+1…9`, `alt+←/→` or a click.
-- **Sessions are conversations** inside a repo, each with its own agent (Claude or Codex), history, mode and model. `ctrl+n` starts one; `ctrl+↑/↓` or a click in the sidebar switches; `/rename` names it; `ctrl+w` closes it.
+- **Sessions are conversations** inside a repo, each with its own agent (Claude or Codex), history, mode and model. `ctrl+n` starts one; `ctrl+↑/↓` or a click in the sidebar switches; `ctrl+w` closes it.
+- **Session titles name themselves.** A new session is titled with the start of your first message, then with the title Claude Code gives the conversation (the same one `claude --resume` lists), which it updates as the work changes. `/rename <name>` sets your own title, which stays; `/rename` alone goes back to the automatic one. Codex sessions keep the first-message title.
 - **Where a new session works.** In a git repo `ctrl+n` asks:
 
 ![ctrl+n: choose where the new session works](docs/screenshots/02-new-session.png)
@@ -113,7 +114,9 @@ Status icons, used in tabs, the sidebar and pane titles: `⠧` working, `?` wait
 | Type | What happens |
 |---|---|
 | plain text + `enter` | sent to the agent. While it is busy, the message is queued and sent when it finishes |
-| `alt+enter` or `ctrl+j` | new line in the prompt |
+| `ctrl+x` then `s` | send now: stop the running turn and send the queue at once, with what is typed, as one message |
+| `\` then `enter`, `alt+enter` or `ctrl+j` | new line in the prompt (most terminals send shift+enter as a plain enter) |
+| `ctrl+v` | paste an image from the clipboard, e.g. a screenshot (Shift+PrtSc). Dropping image files on the terminal or `@shot.png` attaches them too; each shows as `[Image #n]` and deleting the token drops it |
 | `@path` | attaches a file (or lists a folder) in the message; `tab` completes paths |
 | `!command` | runs a shell command in the session's folder and shows the output; it is shared with the agent in your next message |
 | `/command` | a mycode command (see [commands](#commands)); anything mycode does not know, such as `/compact` or your `.claude/commands`, is passed to Claude Code |
@@ -146,7 +149,8 @@ An approval prompt shows the diff or the command. Answer with `y` (yes), `a` (ye
 - **In the chat** every edit shows its diff (`- old` / `+ new` on a faint red / green background). Click the `⏺ Edit(…)` line for the whole diff, or a `⏺ Bash(…)` line for the full command output.
 - **In the sidebar** `Changes` lists every file that differs from `HEAD`, with `+added -deleted` counts. Click a file for its whole diff. The list refreshes after each tool call and every few seconds, so commits and edits made outside mycode show up too.
 - `/diff [file]` shows `git diff` (above) (for a worktree session: everything since it started), `/changes` lists changed files.
-- `/undo` reverts the file edits of Claude's last turn (edits made through its file tools; use git for the rest).
+- `/undo` reverts the file edits of Claude's last turn: edits made with its file tools, and in a git repo also files a Bash command changed (sed, scripts, heredocs).
+- Edits made by a Bash command show as a diff under the command, like Edit/Write do; click the command for the full diff. mycode also asks Claude to prefer the Edit and Write tools.
 
 ### Commits happen only when you ask
 
@@ -163,9 +167,10 @@ Code in an answer is drawn in a box with its language and a copy button, like th
 - **Click** anywhere on the box to copy the code (without the frame) to the clipboard.
 - `/copy code` copies the last code block of the last answer, `/copy code 2` the second one, `/copy` the whole answer.
 - Copying uses `wl-copy`, `xclip`, `xsel` or `pbcopy` when installed, otherwise the terminal's OSC 52 clipboard.
-- **Drag over any text** with the mouse to copy it: it is highlighted while you drag and copied when you let go; the footer says how much. For more than a screen, turn the wheel while you hold the button, or hold the pointer above or below the chat and it scrolls by itself. The highlight stays on the text when you scroll afterwards; `esc` (or any key) clears it. The selection stays inside the pane you started in (chat, sidebar, a split pane or a dialog), so the sidebar does not end up in your copy. Shift+drag still gives you the terminal's own selection.
+- **Drag over any text** with the mouse to select it, then press `ctrl+c` to copy it; the footer says how much is selected. For more than a screen, turn the wheel while you hold the button, or hold the pointer above or below the chat and it scrolls by itself. The highlight stays on the text when you scroll afterwards; `esc` (or any other key) clears it.
+- The copy is plain text: the margin and indents of the chat are left out, and so is the frame around code blocks (the code keeps its own indentation). The selection stays inside the pane you started in (chat, sidebar, a split pane or a dialog), so the sidebar does not end up in your copy. Shift+drag still gives you the terminal's own selection.
 
-![Dragging over the conversation selects it and copies it on release](docs/screenshots/08-select.png)
+![Dragging over the conversation selects it; ctrl+c copies it](docs/screenshots/08-select.png)
 
 ### Split view
 
@@ -191,7 +196,7 @@ Code in an answer is drawn in a box with its language and a copy button, like th
 ### Overview, palette and help
 
 - `ctrl+o` (or `F2`) lists every session of every repo, sorted *needs you → working → done → idle*, with time, cost and the last message. Enter jumps there.
-- The footer tells you when another session needs your answer, and you get a desktop notification when a background session asks or finishes (or when a turn takes longer than `notifyAfterSeconds`).
+- The footer tells you when another session needs your answer, and you get a desktop notification when a background session asks or finishes (or when a turn takes longer than `notifyAfterSeconds`). Set `"notifications": false` to turn them off.
 - `ctrl+p` opens the command palette: every action, session and command, searchable.
 
 ![ctrl+p: the command palette](docs/screenshots/04-palette.png)
@@ -260,9 +265,11 @@ If the `codex` CLI is installed, `ctrl+n` lets you pick Codex, `mycode --codex` 
 | `ctrl+t` | open another repo as a tab |
 | `alt+1…9` · `alt+←/→` · `ctrl+pgup/pgdn` | switch repo tab |
 | `ctrl+p` | command palette |
-| `enter` · `alt+enter` / `ctrl+j` | send (queues if busy) · new line |
+| `enter` · `\`+`enter` / `alt+enter` / `ctrl+j` | send (queues if busy) · new line |
+| `ctrl+v` | paste an image from the clipboard |
+| `ctrl+x s` | send the queue now (stops the running turn) |
 | `shift+tab` | cycle mode (Claude: ask / accept edits / auto / plan · Codex: sandbox) |
-| `esc` · `ctrl+c` | interrupt (`ctrl+c` twice on an empty prompt quits; so does `ctrl+d`) |
+| `esc` · `ctrl+c` | interrupt (`ctrl+c` twice on an empty prompt quits; so does `ctrl+d`). With text selected, `ctrl+c` copies it |
 | `pgup/pgdn` · mouse wheel · `end` | scroll · follow |
 | `ctrl+b` · `ctrl+r` · `ctrl+g` · `ctrl+l` | sidebar · show thinking · edit prompt in `$EDITOR` · redraw |
 | `@path` · `!cmd` · `/cmd` · `tab` | attach file · run shell · command · complete |
@@ -282,20 +289,23 @@ If the `codex` CLI is installed, `ctrl+n` lets you pick Codex, `mycode --codex` 
 | an option in a dialog or picker | choose it (click outside a dialog closes it) |
 | the mode in the footer · `ctrl+o overview` · `ctrl+p commands` · `? help` | cycle mode · open them |
 
-The wheel scrolls the chat (and moves the selection in pickers). Dragging selects text and copies it on release; the wheel, or holding the pointer past the top or bottom of the chat, scrolls while you drag. Hold **Shift** for the terminal's own selection.
+The wheel scrolls the chat (and moves the selection in pickers). Dragging selects text and `ctrl+c` copies it; the wheel, or holding the pointer past the top or bottom of the chat, scrolls while you drag. Hold **Shift** for the terminal's own selection.
 
 ### Commands
 
 | Command | Does |
 |---|---|
 | `/new` · `/bg <task>` · `/open [dir]` | new session · background session in a worktree · open a repo tab |
-| `/close` · `/rename <name>` · `/split` | close session · name it · split view |
+| `/close` · `/rename [name]` · `/split` | close session · name it (no name: automatic title) · split view |
 | `/overview` · `/resume` | all sessions · resume an earlier conversation in this folder |
 | `/merge` · `/discard` · `/diff [file]` · `/changes` | finish a worktree session · show changes |
 | `/agent claude\|codex` · `/model` · `/mode` · `/plan` | switch agent, model, mode · plan mode |
 | `/undo` | revert the last turn's file edits (Claude) |
 | `/copy [code [n]]` · `/save [file]` | copy the last answer or one of its code blocks · save the conversation as Markdown |
 | `/clear` · `/context` · `/cost` · `/thinking` | new conversation · context breakdown · spend · show thinking |
+| `/settings [name [value]]` | change settings in a menu, or directly: `/settings notifications off`, `/settings mode plan` (saved to `~/.mycode/config.json`) |
+| `/mcp` | MCP servers of this session: status and tools; reconnect, enable or disable one |
+| `/claude` | continue this session in `claude` itself, for Artifacts and mods; exit it to come back to mycode with the conversation |
 | `/login` · `/logout` · `/account` | sign in or switch account · sign out · who is signed in |
 | `/review` `/commit` `/test` `/explain …` `/fix …` | prompt shortcuts (add your own in config) |
 | `/help` · `/exit` | keys and commands · quit |
@@ -320,6 +330,8 @@ mycode -y                      bypassPermissions for the first session
 
 ## Configure
 
+The everyday settings (notifications, default model and mode, thinking, Chrome, budget, max turns) can be changed with `/settings`, which writes `~/.mycode/config.json` for you. Everything else goes in the file by hand.
+
 `~/.mycode/config.json` (global), overridden by `./.mycode.json` (per project):
 
 ```json
@@ -333,6 +345,7 @@ mycode -y                      bypassPermissions for the first session
   "loadProjectSettings": true,
   "maxTurns": 50,
   "maxBudgetUsd": 5,
+  "notifications": true,
   "notifyAfterSeconds": 20,
   "showThinking": false,
   "repoRoots": ["~/work"],
@@ -349,6 +362,13 @@ mycode -y                      bypassPermissions for the first session
 - `maxBudgetUsd` stops a session once it has spent that much; `maxTurns` caps the agent's steps per message.
 - `shortcuts`: your own slash commands; `$ARGS` is replaced by what follows the command.
 - `repoRoots`: extra folders `ctrl+t` searches for repos.
+- `chrome`: give Claude the Claude in Chrome tools. Unset, mycode follows Claude Code: on if you enabled Chrome by default there.
+
+### MCP servers
+
+Claude sessions load the same MCP servers as Claude Code: your user and project servers (`.mcp.json`), plugins, claude.ai connectors, and Claude in Chrome when it is on (see `chrome` above). `/mcp` shows each one with its status and tool count; pick one to reconnect it, turn it off or on for the session, or see its error. A connector marked `needs-auth` is connected at claude.ai → Settings → Connectors, then **Reconnect** here.
+
+Some servers exist only in Claude Code's own interactive UI and are not offered to Agent SDK apps like mycode: Artifacts (`claude-artifacts`) and mods (`easel`). For those, type `/claude`: the same conversation opens in `claude`, with everything said so far. Do the Artifacts step there, exit `claude` (`ctrl+d` or `/exit`), and the tab carries on with what was added. Other tabs wait while `claude` is open.
 
 ## Screenshots
 
@@ -377,8 +397,9 @@ xterm.js is taken from `node_modules/@xterm/xterm` if it is there (`npm i --no-s
 | "usage limit reached" | switch to API billing, see [usage limits](#context-cost-and-usage-limits) |
 | still billed to the API | `/account`: an `ANTHROPIC_API_KEY` set in your shell overrides `/login` |
 | can't select text with the mouse | drag selects and copies; if your terminal sends no drag events, hold Shift or `ctrl+p` → Mouse to turn capture off |
-| copy does nothing | install `wl-copy` (Wayland) or `xclip` (X11); otherwise your terminal must support OSC 52 |
+| copy does nothing, or the footer says `not copied` | install a clipboard tool: `sudo apt install wl-clipboard` (Wayland) or `xclip` (X11). Without one, mycode falls back to OSC 52, which GNOME Terminal and other VTE terminals ignore |
 | colors look wrong | use a terminal with 24-bit color (`COLORTERM=truecolor`); without it, diffs fall back to a gray background |
+| a tool or MCP server is missing | `/mcp` shows what this session loaded and why one failed; Artifacts and mods exist only in `claude` itself: `/claude` opens this conversation there (see [MCP servers](#mcp-servers)) |
 | `mode change failed` when picking auto mode | your plan or model does not offer it; use ask or accept edits |
 | Claude refused to commit | say "commit" in your message or use `/commit` (see [commits](#commits-happen-only-when-you-ask)) |
 

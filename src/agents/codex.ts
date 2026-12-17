@@ -4,6 +4,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Agent, AgentHost, ModeInfo, AgentCommand } from "./types.js";
+import { imageFiles, type PromptImage } from "../images.js";
 
 const MODES: ModeInfo[] = [
   { id: "read-only", label: "⏸ read-only", hint: "Codex can read and plan, not change files" },
@@ -32,11 +33,12 @@ export class CodexAgent implements Agent {
     if (opts.mode && MODES.some((m) => m.id === opts.mode)) this.mode = opts.mode;
   }
 
-  send(text: string) {
+  send(text: string, images: PromptImage[] = []) {
     const args = ["exec"];
     if (this.sessionId) args.push("resume", this.sessionId);
     args.push("--json", "--skip-git-repo-check", "-c", `sandbox_mode="${this.mode}"`);
     if (this.model) args.push("-m", this.model);
+    for (const file of imageFiles(images)) args.push("-i", file);
     args.push("--", text);
 
     this.interrupted = false;

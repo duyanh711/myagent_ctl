@@ -14,17 +14,18 @@ import {
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { loadConfig, type Config } from "./config.js";
+import { SETTINGS, findSetting, loadConfig, parseSetting, saveSetting, settingText, type Config, type SettingDef } from "./config.js";
 import { customTools } from "./tools.js";
+import { describeImage, userContent, type PromptImage } from "./images.js";
 import { Checkpoints } from "./checkpoints.js";
 import { MarkdownStream, codeBlocksOf } from "./markdown.js";
 import { authActions, claudeStatus, envOverride, hasClaudeCli, runAuth } from "./auth.js";
 import {
-  c, out, line, box, bar, describeTool, describeResult, renderDiff, renderTodos,
+  c, out, line, box, bar, describeTool, describeResult, renderDiff, renderPatch, renderTodos,
   truncate, stripAnsi, toolDot, fmtTokens, fmtSecs, padEnd, Spinner,
 } from "./ui.js";
 import {
-  gitInfo, expandMentions, runShell, shellChild, copyToClipboard, notify,
+  gitInfo, expandMentions, runShell, shellChild, copyToClipboard, clipboardProblem, notify,
   loadHistory, saveHistory, makeCompleter, Transcript,
 } from "./extras.js";
 
@@ -101,6 +102,7 @@ if (args.yes) config.permissionMode = "bypassPermissions";
 const interactive = args.print === undefined;
 const spinner = new Spinner();
 const checkpoints = new Checkpoints(cwd);
+checkpoints.onBashChanges = (_id, files) => renderPatch(files, 30).forEach((l) => line("    " + l));
 const transcript = new Transcript();
 let rl: readline.Interface | null = null;
 let session: Session;
@@ -475,7 +477,7 @@ async function statusLine(msg: any) {
   ].filter(Boolean);
   line("\n  " + parts.join(c.gray(" · ")));
 
-  if (config.notifyAfterSeconds > 0 && elapsed > config.notifyAfterSeconds * 1000) {
+  if (config.notifications && config.notifyAfterSeconds > 0 && elapsed > config.notifyAfterSeconds * 1000) {
     notify(config.name, `Done in ${fmtSecs(elapsed)}${transcript.lastAnswer ? ": " + truncate(transcript.lastAnswer, 80) : ""}`);
   }
 }
@@ -532,7 +534,7 @@ class Session {
     this.turnDone = null;
   }
 
-  send(text: string): Promise<void> {
+  send(text: string, images: PromptImage[] = []): Promise<void> {
     this.busy = true;
     turn = { start: Date.now(), tools: 0, outTokensDone: 0, msgOut: 0 };
     checkpoints.beginTurn(truncate(text, 50));
@@ -540,7 +542,7 @@ class Session {
     spinner.start();
     this.queue.push({
       type: "user",
-      message: { role: "user", content: text },
+      message: { role: "user", content: userContent(text, images) },
       parent_tool_use_id: null,
     } as SDKUserMessage);
     this.wake?.();
@@ -571,6 +573,7 @@ const BUILTIN: [string, string][] = [
   ["copy", "copy Claude's last answer (/copy code [n]: a code block) to the clipboard"],
   ["save [file]", "save this conversation as Markdown"],
   ["thinking", "toggle showing Claude's thinking"],
+  ["settings [name value]", "change settings (saved to ~/.mycode/config.json)"],
   ["clear", "start a fresh conversation"],
   ["cost", "spend so far this session"],
   ["session", "session ID (resume later with -r)"],
@@ -609,6 +612,46 @@ function showHelp() {
 async function setMode(m: PermissionMode) {
   await session.q.setPermissionMode(m);
   currentMode = m;
+}
+
+/** /settings: pick a setting, then a value · /settings <name> [value] goes straight there. */
+async function settingsCommand(arg: string) {
+  const [name, ...rest] = arg ? arg.split(/\s+/) : [];
+  let d: SettingDef | undefined;
+  if (name) {
+    d = findSetting(name);
+    if (!d) return void line(c.red(`  unknown setting "${name}" · ${SETTINGS.map((x) => x.key).join(", ")}`));
+  } else {
+    line(c.bold("\n  Settings"));
+    const w = Math.max(...SETTINGS.map((x) => x.label.length)) + 2;
+    const { i } = await choose(SETTINGS.map((x) => ({ label: padEnd(x.label, w) + c.accent(settingText(config, x)), hint: x.hint })));
+    d = SETTINGS[i];
+    if (!d) return;
+  }
+  let text = rest.join(" ");
+  if (!text) {
+    const now = settingText(config, d);
+    line(c.bold(`\n  ${d.label}`) + c.gray(`  (now: ${now})`));
+    const { i, text: typed } = await choose(d.options.map((o) => ({ label: o.label, hint: o.hint })), d.options.findIndex((o) => o.label === now));
+    if (i >= 0) return applySetting(d, d.options[i].value);
+    if (!typed.trim()) return;
+    text = typed;
+  }
+  const r = parseSetting(d, text);
+  if ("error" in r) return void line(c.red(`  ${r.error}`));
+  applySetting(d, r.value);
+}
+
+function applySetting(d: SettingDef, value: unknown) {
+  let saved: { path: string; note?: string };
+  try {
+    saved = saveSetting(config, d.key, value);
+  } catch (e) {
+    return void line(c.red(`  could not save: ${(e as Error).message}`));
+  }
+  if (d.key === "showThinking") showThinking = !!value;
+  line(c.green(`  ✓ ${d.label} → ${settingText(config, d)}`) + c.gray(`  saved to ${saved.path}${d.live ? "" : " · applies to new sessions"}`));
+  if (saved.note) line(c.yellow(`  ⚠ ${saved.note}`));
 }
 
 async function handleCommand(input: string): Promise<string | undefined> {
@@ -668,6 +711,9 @@ async function handleCommand(input: string): Promise<string | undefined> {
       line(c.green(`  ✓ ${a.label}${who ? " · " + who : ""}`));
       return;
     }
+    case "settings":
+    case "setting":
+      return void (await settingsCommand(arg));
     case "thinking":
       showThinking = !showThinking;
       line(c.gray(`  thinking display ${showThinking ? "on" : "off"}`));
@@ -775,11 +821,14 @@ async function handleCommand(input: string): Promise<string | undefined> {
           line(c.gray(`  the last answer has ${blocks.length} code block(s)`));
           return;
         }
-        line(c.green(`  ⧉ copied code block ${n}`) + c.gray(` via ${copyToClipboard(blocks[n - 1])}`));
+        const via = copyToClipboard(blocks[n - 1]);
+        const problem = clipboardProblem(via);
+        line(problem ? c.yellow(`  ⚠ code block ${n} not copied · ${problem}`) : c.green(`  ⧉ copied code block ${n}`) + c.gray(` via ${via}`));
         return;
       }
       const via = copyToClipboard(transcript.lastAnswer);
-      line(c.green(`  ⧉ copied ${transcript.lastAnswer.length} chars`) + c.gray(` via ${via}`));
+      const problem = clipboardProblem(via);
+      line(problem ? c.yellow(`  ⚠ not copied · ${problem}`) : c.green(`  ⧉ copied ${transcript.lastAnswer.length} chars`) + c.gray(` via ${via}`));
       return;
     }
     case "save": {
@@ -924,10 +973,12 @@ async function repl(firstPrompt?: string) {
       input = expanded;
     }
 
-    const { text, attached } = expandMentions(input, cwd);
+    const { text, attached, images, errors } = expandMentions(input, cwd);
     if (attached.length) line(c.gray(`  📎 attached ${attached.join(", ")}`));
+    for (const img of images) line(c.gray(`  🖼  ${img.name} · ${describeImage(img)}`));
+    for (const e of errors) line(c.yellow(`  ⚠ ${e}`));
     const full = pendingContext.length ? `${pendingContext.splice(0).join("\n\n")}\n\n${text}` : text;
-    await session.send(full);
+    await session.send(full, images);
     line();
   }
 }

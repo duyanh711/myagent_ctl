@@ -198,6 +198,26 @@ export function renderDiff(oldS: string, newS: string, maxLines = 16): string[] 
   return rows;
 }
 
+/** Colored diffs of files a command changed: a header per file, then its hunks (⋯ between them). */
+export function renderPatch(files: { file: string; status: string; add: number; del: number; patch: string[] }[], maxLines = 16): string[] {
+  const w = termWidth() - 10;
+  const rows: string[] = [];
+  for (const f of files) {
+    const tag = f.status === "new" ? " (new)" : f.status === "deleted" ? " (deleted)" : "";
+    rows.push(`${c.bold("✎ " + f.file)}${c.gray(tag)}  ${c.green("+" + f.add)} ${c.red("-" + f.del)}`);
+    let hunk = 0;
+    for (const l of f.patch) {
+      if (l.startsWith("@@")) {
+        if (hunk++) rows.push(c.gray("  ⋯"));
+      } else if (l.startsWith("+")) rows.push(c.addBg(c.green("+ ") + clip(l.slice(1), w)));
+      else if (l.startsWith("-")) rows.push(c.delBg(c.red("- ") + clip(l.slice(1), w)));
+      else if (!l.startsWith("\\")) rows.push(c.gray("  " + clip(l.slice(1), w)));
+    }
+  }
+  if (rows.length > maxLines) return [...rows.slice(0, maxLines), c.gray(`  … ${rows.length - maxLines} more lines · click for the full diff`)];
+  return rows;
+}
+
 export function diffStat(oldS: string, newS: string): { add: number; del: number } {
   const a = oldS ? oldS.split("\n") : [];
   const b = newS ? newS.split("\n") : [];

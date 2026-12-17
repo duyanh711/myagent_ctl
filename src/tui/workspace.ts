@@ -156,7 +156,10 @@ export interface SavedSession {
   agent: AgentKind;
   sessionId?: string;
   title?: string;
+  /** Older files only: the title was set, by the user or from the first prompt. */
   named?: boolean;
+  /** The user chose the title; otherwise it follows the agent's title for the conversation. */
+  userTitle?: boolean;
   model?: string;
   mode?: string;
   worktree?: Worktree;
