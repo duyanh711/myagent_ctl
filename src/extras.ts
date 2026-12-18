@@ -96,17 +96,51 @@ export function runShell(cmd: string, cwd: string): Promise<{ output: string; co
 
 // ─── Clipboard & notifications ──────────────────────────────────────────────
 
+/**
+ * GNOME's compositor lets only the focused window set the Wayland clipboard, so wl-copy there maps a window for a
+ * moment to take focus: the whole screen flickers on every copy. Through XWayland a client sets the clipboard
+ * without a window, and GNOME passes it on to Wayland apps.
+ */
+const gnomeWayland = () => !!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY && /gnome/i.test(process.env.XDG_CURRENT_DESKTOP ?? "");
+
+/**
+ * Owns the X11 clipboard with GTK (the system Python has it on GNOME desktops) and serves the text until another
+ * app takes the clipboard. Exits 0 once the text is set, from a forked child that keeps serving it.
+ */
+const GTK_COPY = `
+import os, sys
+text = sys.stdin.read()
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+if os.fork():
+    os._exit(0)
+os.setsid()
+from gi.repository import Gtk, Gdk, GLib
+cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+cb.set_text(text, -1)
+def check():
+    if cb.wait_for_text() != text:
+        Gtk.main_quit()
+    return False
+cb.connect("owner-change", lambda *a: GLib.timeout_add(300, check) and None)
+GLib.timeout_add_seconds(12 * 3600, Gtk.main_quit)
+Gtk.main()
+`;
+
 /** Copy text to the system clipboard; falls back to the OSC 52 terminal escape. */
 export function copyToClipboard(text: string): string {
-  const tools: [string, string[]][] = [
-    ["wl-copy", []],
+  const x11: [string, string[]][] = [
     ["xclip", ["-selection", "clipboard"]],
     ["xsel", ["--clipboard", "--input"]],
-    ["pbcopy", []],
   ];
+  const gtk: [string, string[]][] = [["/usr/bin/python3", ["-c", GTK_COPY]]];
+  const tools: [string, string[]][] = gnomeWayland()
+    ? [...x11, ...gtk, ["wl-copy", []]]
+    : [["wl-copy", []], ...x11, ["pbcopy", []]];
   for (const [bin, args] of tools) {
-    const r = spawnSync(bin, args, { input: text, stdio: ["pipe", "ignore", "ignore"], timeout: 2000 });
-    if (r.status === 0) return bin;
+    const env = bin.endsWith("python3") ? { ...process.env, GDK_BACKEND: "x11" } : process.env;
+    const r = spawnSync(bin, args, { input: text, stdio: ["pipe", "ignore", "ignore"], timeout: 3000, env });
+    if (r.status === 0) return bin.endsWith("python3") ? "gtk" : bin;
   }
   out(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
   return "terminal (OSC 52)";

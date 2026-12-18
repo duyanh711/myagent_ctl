@@ -80,8 +80,8 @@ export function readImageFile(path: string, name = path): PromptImage | { error:
   }
 }
 
-function run(bin: string, args: string[]): Buffer | null {
-  const r = spawnSync(bin, args, { maxBuffer: 64 << 20, timeout: 5000 });
+function run(bin: string, args: string[], env?: Record<string, string>): Buffer | null {
+  const r = spawnSync(bin, args, { maxBuffer: 64 << 20, timeout: 5000, env: env ? { ...process.env, ...env } : process.env });
   return !r.error && r.status === 0 ? r.stdout : null;
 }
 
@@ -97,26 +97,59 @@ function toPath(s: string): string {
   return s.startsWith("~/") ? homedir() + s.slice(1) : s;
 }
 
+/** Reads the X11 clipboard with GTK: "targets" lists its types, "get <type>" writes that type's bytes. */
+const GTK_READ = `
+import sys, gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk
+cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+if sys.argv[1] == "targets":
+    ok, atoms = cb.wait_for_targets()
+    print("\\n".join(a.name() for a in atoms) if ok else "")
+else:
+    d = cb.wait_for_contents(Gdk.Atom.intern(sys.argv[2], False))
+    if d is None or d.get_length() < 0:
+        sys.exit(1)
+    sys.stdout.buffer.write(d.get_data())
+`;
+
+interface ClipboardReader {
+  types(): string[] | null;
+  get(type: string): Buffer | null;
+}
+
+const lines = (b: Buffer | null) => (b ? b.toString().split("\n").map((x) => x.trim()).filter(Boolean) : null);
+
+const READERS: Record<string, ClipboardReader> = {
+  wl: { types: () => lines(run("wl-paste", ["--list-types"])), get: (t) => run("wl-paste", ["--no-newline", "--type", t]) },
+  xclip: {
+    types: () => lines(run("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"])),
+    get: (t) => run("xclip", ["-selection", "clipboard", "-t", t, "-o"]),
+  },
+  gtk: {
+    types: () => lines(run("/usr/bin/python3", ["-c", GTK_READ, "targets"], { GDK_BACKEND: "x11" })),
+    get: (t) => run("/usr/bin/python3", ["-c", GTK_READ, "get", t], { GDK_BACKEND: "x11" }),
+  },
+};
+
 /**
  * The image on the system clipboard: a screenshot or a copied image, or an image file copied in the file manager.
- * Uses wl-paste (Wayland), xclip (X11) or pngpaste (macOS).
+ * Uses wl-paste (Wayland), xclip or GTK (X11) or pngpaste (macOS). On GNOME's Wayland the X11 ways come first:
+ * wl-paste there needs focus, which it takes by flashing a window.
  */
 export function readClipboardImage(): PromptImage | { error: string } {
   let types: string[] | null = null;
   let get: (type: string) => Buffer | null = () => null;
   const wayland = !!process.env.WAYLAND_DISPLAY;
-  if (wayland) {
-    const t = run("wl-paste", ["--list-types"]);
+  const gnome = wayland && !!process.env.DISPLAY && /gnome/i.test(process.env.XDG_CURRENT_DESKTOP ?? "");
+  const order = gnome ? ["xclip", "gtk", "wl"] : [...(wayland ? ["wl"] : []), ...(process.env.DISPLAY ? ["xclip"] : [])];
+  for (const name of order) {
+    const r = READERS[name];
+    const t = r.types();
     if (t) {
-      types = t.toString().split("\n").map((x) => x.trim()).filter(Boolean);
-      get = (type) => run("wl-paste", ["--no-newline", "--type", type]);
-    }
-  }
-  if (!types && process.env.DISPLAY) {
-    const t = run("xclip", ["-selection", "clipboard", "-t", "TARGETS", "-o"]);
-    if (t) {
-      types = t.toString().split("\n").map((x) => x.trim()).filter(Boolean);
-      get = (type) => run("xclip", ["-selection", "clipboard", "-t", type, "-o"]);
+      types = t;
+      get = r.get;
+      break;
     }
   }
   if (!types && process.platform === "darwin") {

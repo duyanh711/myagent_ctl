@@ -30,6 +30,9 @@ const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "�
 const STAR = ["✶", "✸", "✹", "✺", "✹", "✸"];
 const STATUS_ORDER = { waiting: 0, error: 1, busy: 2, unread: 3, idle: 4 } as const;
 const STATUS_TEXT = { waiting: "needs you", error: "error", busy: "working", unread: "done", idle: "idle" } as const;
+/** The label on a code block's top border (see Tab.md) and what it reads right after a copy, padded to the same width. */
+const COPY_HINT = " ⧉ click to copy ";
+const COPIED_HINT = " ✓ copied        ";
 
 interface Item {
   label: string;
@@ -120,6 +123,8 @@ export class App {
   private sel: Sel | null = null;
   /** Scrolls a chat pane while a drag is held above or below it. */
   private dragScroll: ReturnType<typeof setInterval> | null = null;
+  /** The code block just copied: its "click to copy" label reads "✓ copied" for a moment. */
+  private copied: { code: string; until: number } | null = null;
 
   constructor(private config: Config) {
     this.showThinking = config.showThinking;
@@ -291,6 +296,11 @@ export class App {
     const end = chat.length - t.scroll;
     const startIdx = Math.max(0, end - h);
     const visible = chat.slice(startIdx, end);
+    const copied = this.copied && Date.now() < this.copied.until ? this.copied.code : undefined;
+    if (copied !== undefined && t.blocks.length)
+      visible.forEach((l, i) => {
+        if (t.lineCodes[startIdx + i] === copied && l.includes(COPY_HINT)) visible[i] = l.replace(COPY_HINT, c.green(COPIED_HINT));
+      });
     const pad = h - visible.length;
     while (visible.length < h) visible.unshift("");
     if (t.scroll > 0) visible[visible.length - 1] = c.select(c.yellow(` ↓ ${t.scroll} more lines · click or End to follow `));
@@ -946,9 +956,13 @@ export class App {
     }
   }
 
+  /** Copy a code block; its label says "✓ copied" (the footer speaks up only when the copy failed). */
   private copyCode(code: string) {
-    const n = code ? code.split("\n").length : 0;
-    this.copy(code, `code block (${n} line${n === 1 ? "" : "s"})`);
+    const via = copyToClipboard(code);
+    const problem = clipboardProblem(via);
+    if (problem) return this.flash(`⚠ not copied · ${problem}`);
+    this.copied = { code, until: Date.now() + 1500 };
+    setTimeout(() => this.schedule(), 1550);
   }
 
   /** Click on a line of the conversation. */
